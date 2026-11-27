@@ -10,6 +10,7 @@ Figure : maillage entier et zoom sur le contour du corps.
 """
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from makutu.mortar.hybrid2d import Hybrid2D, draw_hybrid, mesh_cmap
 from makutu.mortar.hybrid_plan import plan_cg_hybrid, plan_hybrid
 from makutu.mortar.plots2d import draw_blocks
 
-DATA = Path(__file__).resolve().parents[3].parent / "FUnTiDES-data" / "SEP"
+DATA = Path(os.environ.get("FUNTIDES_DATA", Path(__file__).resolve().parents[3].parent / "FUnTiDES-data")) / "SEP"
 
 
 def main():

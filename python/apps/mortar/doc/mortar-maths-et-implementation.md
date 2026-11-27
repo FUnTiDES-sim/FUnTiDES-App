@@ -206,8 +206,8 @@ demi-cellule à l'intérieur de leur bloc : le saut est exact, chaque côté voi
 
 Applications (`apps/mortar/`) : `hybrid_compare_2d.py`, `mesh_cost_2d.py`, `hybrid_disk_2d.py`,
 `interface_error_study.py` (avec `interface_study.py` : onde plane sur une interface), `blocks_shots_2d.py`,
-`blocks_convergence_2d.py` ; `reproduce.py` relance les modélisations du registre `cases.py` et contrôle
-les valeurs obtenues.
+`blocks_convergence_2d.py`. Les cas (modèles, options, valeurs attendues) sont les exemples `mortar/*` du
+dépôt FUnTiDES-examples (`run.py`).
 
 Numérotation : les nœuds d'un bloc sont numérotés ligne par ligne, les blocs à la suite. Un nœud
 géométrique situé sur une interface existe une fois par bloc.

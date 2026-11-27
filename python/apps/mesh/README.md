@@ -41,5 +41,5 @@ Conforming quadrilateral meshes cannot both follow the velocity locally and stay
 alternative is in `makutu.mortar`: regular blocks, each at its own element size, glued by an interior
 penalty, and a hybrid variant with DG triangles along the model interfaces (`plan_blocks`,
 `plan_hybrid`, `plan_cg_hybrid`). Their applications, mesh figures and costs are in `apps/mortar/`
-(`mesh_cost_2d.py`, `reproduce.py`; README there).
+(`mesh_cost_2d.py`; README there); worked cases: `mortar/*` of FUnTiDES-examples.
 

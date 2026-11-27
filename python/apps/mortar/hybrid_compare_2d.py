@@ -10,6 +10,7 @@ divisées par ``--ref-refine``.
 """
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from makutu.mortar import Mortar2D, plan_blocks_global, ricker, uniform_plan
 from makutu.mortar.hybrid2d import Hybrid2D, draw_hybrid, mesh_cmap
 from makutu.mortar.hybrid_plan import plan_cg_hybrid, plan_hybrid
 
-DATA = Path(__file__).resolve().parents[3].parent / "FUnTiDES-data" / "SEP"
+DATA = Path(os.environ.get("FUNTIDES_DATA", Path(__file__).resolve().parents[3].parent / "FUnTiDES-data")) / "SEP"
 
 
 def main():

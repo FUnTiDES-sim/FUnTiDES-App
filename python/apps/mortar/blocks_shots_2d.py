@@ -16,12 +16,13 @@ Exemple :
 """
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
 import numpy as np
 
-DATA = Path(__file__).resolve().parents[3].parent / "FUnTiDES-data" / "SEP"
+DATA = Path(os.environ.get("FUNTIDES_DATA", Path(__file__).resolve().parents[3].parent / "FUnTiDES-data")) / "SEP"
 
 
 def main():
