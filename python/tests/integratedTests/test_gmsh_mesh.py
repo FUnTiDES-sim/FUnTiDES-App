@@ -19,6 +19,7 @@ from makutu.mesh.seismesh import plots  # noqa: E402
 from makutu.solvers import AcousticSolver  # noqa: E402
 
 from test_acoustic_2d import exact_2d  # noqa: E402
+from makutu.tools.kokkosarrays import to_numpy  # noqa: E402
 
 pytestmark = [pytestmark, pytest.mark.skipif(
     not hasattr(FTModel, "CartesianUnstruct2DBuilder_f32_i32"),
@@ -99,7 +100,7 @@ def test_2d_free_surface_and_names(tmp_path, figure_path):
         plots.plot_gmsh_mesh(figure_path("mesh"), mesh, "gmsh 2-D, surface libre en haut")
         plots.plot_traces(figure_path("traces"), d[:, :1], d[:, 1:], 1e-3, ["x = 300 / x = 700"],
                           "récepteurs symétriques", ("x = 300 m", "x = 700 m"))
-    p = np.array(solver.data.get_current_field(0), copy=False)
+    p = to_numpy(solver.data.get_current_field(0))
     top = [i for i in range(mesh.model.get_number_of_nodes()) if mesh.model.is_free_surface(i)]
     assert len(top) > 0 and np.all(p[top] == 0.0)
     with pytest.raises(ValueError, match="outside the mesh"):

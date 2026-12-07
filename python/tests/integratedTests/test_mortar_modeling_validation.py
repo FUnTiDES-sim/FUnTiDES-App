@@ -17,6 +17,7 @@ pytestmark = pytest.mark.skipif(not hasattr(FTSolver.Solver, "set_interface_oper
 
 from makutu.mortar import BlocksMesh2D, Patch  # noqa: E402
 from makutu.solvers import AcousticSolver  # noqa: E402
+from makutu.tools.kokkosarrays import to_numpy  # noqa: E402
 
 VP = 1500.0
 
@@ -143,7 +144,7 @@ def test_free_surface_matches_fine_uniform_grid(figure_path):
     rcv = [(x, 0.0, 20.0) for x in np.arange(100.0, 1950.0, 50.0)]
     kw = dict(sponge_size=[300.0, 0.0, 300.0], surface_sponge=True)
     sol, a = _shoot(mesh, dt, 1.4, f0, src, rcv, **kw)
-    p = np.array(sol.data.get_current_field(0), copy=False)
+    p = to_numpy(sol.data.get_current_field(0))
     surf = [i for i in range(mesh.model.get_number_of_nodes()) if mesh.model.is_free_surface(i)]
     assert len(surf) > 0 and np.all(p[surf] == 0.0)
     _, b = _shoot(ref_mesh, dt, 1.4, f0, src, rcv, **kw)

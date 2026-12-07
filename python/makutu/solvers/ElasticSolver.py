@@ -4,7 +4,7 @@ import kokkos
 import pyfuntides.solver as FTSolver
 
 from .WaveSolver import WaveSolver
-from ..tools.kokkosarrays import funtides_array
+from ..tools.kokkosarrays import copy_to_device, funtides_array, to_numpy
 
 
 class ElasticSolver(WaveSolver):
@@ -129,11 +129,11 @@ class ElasticSolver(WaveSolver):
         z is positive downwards (seismic convention) while the FUnTiDES mesh has
         z up: the z force is applied with the opposite sign.
         """
-        RHSTerm = np.array(self.kk_RHSTerm, copy=False)
+        RHSTerm = to_numpy(self.kk_RHSTerm)
         for comp in ("x", "y", "z"):
-            dest = np.array(getattr(self, f"kk_RHSTerm{comp}"), copy=False)
             sign = -1.0 if comp == "z" else 1.0
-            dest[:, :] = sign * RHSTerm[:, :] if comp in self.sourceComponents else 0.0
+            copy_to_device(getattr(self, f"kk_RHSTerm{comp}"),
+                           sign * RHSTerm if comp in self.sourceComponents else 0.0)
 
     def updateSourceValue(self, value):
         """
@@ -197,7 +197,7 @@ class ElasticSolver(WaveSolver):
             idx = time_sample // self._seismo_step
             if idx < self._seismogram_x.shape[0]:
                 # Current field of the data (the buffers alternate at each swap)
-                fields = [np.array(data.get_current_field(c), copy=False) for c in range(3)]
+                fields = [to_numpy(data.get_current_field(c)) for c in range(3)]
                 seismos = (self._seismogram_x, self._seismogram_y, self._seismogram_z)
                 if self.receiverElementIndices is not None:
                     # SEM interpolation over the receiver element nodes
@@ -270,7 +270,7 @@ class ElasticSolver(WaveSolver):
             pair = getattr(self, attr)
             if pair is not None:
                 for kk in pair:
-                    np.array(kk, copy=False)[:] = 0.0
+                    copy_to_device(kk, 0.0)
         for attr in ("_seismogram_x", "_seismogram_y", "_seismogram_z"):
             arr = getattr(self, attr)
             if arr is not None:
@@ -295,10 +295,11 @@ class ElasticSolver(WaveSolver):
         if component.lower() == "vs":
             assert self.kk_model_vs is not None, \
                 "kk_model_vs must be provided at construction time to update Vs"
-            vs = np.array(self.kk_model_vs, copy=False)
+            vs = to_numpy(self.kk_model_vs)
             vel = self._flip_z(np.asarray(vel, dtype=np.float32))   # seismic -> mesh order
             mask = vel > 0
             vs[mask] = vel[mask]
+            copy_to_device(self.kk_model_vs, vs)
             self.reinitSolver()
         else:
             super().updateVelocityModel(vel)
@@ -315,7 +316,7 @@ class ElasticSolver(WaveSolver):
         assert component.lower() in ("vp", "vs"), "component must be 'vp' or 'vs'"
         if component.lower() == "vs":
             assert self.kk_model_vs is not None
-            return self._flip_z(np.array(self.kk_model_vs, copy=True))
+            return self._flip_z(to_numpy(self.kk_model_vs))
         return super().getVelocityModel()
 
     def updateDensityModel(self, density, **kwargs):

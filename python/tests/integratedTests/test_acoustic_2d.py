@@ -15,6 +15,7 @@ pytestmark = pytest.mark.skipif(
 from makutu.input.SEPReader import SEPModel  # noqa: E402
 from makutu.mesh import CartesianMesh2D, sample_sep_2d  # noqa: E402
 from makutu.solvers import AcousticSolver  # noqa: E402
+from makutu.tools.kokkosarrays import to_numpy  # noqa: E402
 
 L, VP, F0, DT, TMAX = 2000.0, 1500.0, 5.0, 0.001, 0.7
 SOURCE, RECEIVER = (1010.0, 0.0, 990.0), (1310.0, 0.0, 690.0)    # [x, y, z], z downwards
@@ -76,7 +77,7 @@ def test_free_surface_and_absorbing_edges():
     d = solver.getPressureAtReceivers()
     assert np.isfinite(d).all() and np.abs(d).max() > 0
     np.testing.assert_allclose(d[:, 0], d[:, 1], atol=1e-5 * np.abs(d).max())
-    p = np.array(solver.data.get_current_field(0), copy=False)
+    p = to_numpy(solver.data.get_current_field(0))
     top = [i for i in range(mesh.model.get_number_of_nodes()) if mesh.model.is_free_surface(i)]
     assert len(top) == 20 * 2 + 1 and np.all(p[top] == 0.0)
     grid = solver.getPressureField()                            # z down: row 0 = free surface
@@ -99,7 +100,7 @@ def test_model_order():
     vp = np.repeat(np.linspace(1500.0, 3000.0, 4, dtype=np.float32)[:, None], 6, axis=1)   # (ez, ex)
     mesh = CartesianMesh2D(600.0, 400.0, 6, 4, order=2, vp=vp)
     np.testing.assert_array_equal(mesh.vp, vp)
-    np.testing.assert_array_equal(np.array(mesh.kk_model_vp, copy=False).reshape(4, 6), vp[::-1])
+    np.testing.assert_array_equal(to_numpy(mesh.kk_model_vp).reshape(4, 6), vp[::-1])
     solver = AcousticSolver(implem_type=FTSolver.ImplemType.MAKUTU, mesh_type=FTSolver.MeshType.UNSTRUCT,
                             dt=0.001, minTime=0.0, maxTime=0.01, dtSeismo=0.001,
                             sourceType="ricker2", sourceFreq=10.0, **mesh.solver_kwargs())
@@ -109,6 +110,6 @@ def test_model_order():
     new[0] = 1000.0                                             # surface row
     solver.updateVelocityModel(new.ravel())
     np.testing.assert_array_equal(solver.getVelocityModel().reshape(4, 6), new)
-    np.testing.assert_array_equal(np.array(mesh.kk_model_vp, copy=False).reshape(4, 6)[-1], 1000.0)
+    np.testing.assert_array_equal(to_numpy(mesh.kk_model_vp).reshape(4, 6)[-1], 1000.0)
     # coordinates: z = 50 m is in the surface row (FUnTiDES row ez - 1)
     assert solver.coordToElementIndex(350.0, 0.0, 50.0) == 3 + 3 * 6

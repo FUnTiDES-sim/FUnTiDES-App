@@ -20,7 +20,7 @@ import numpy as np
 import kokkos
 import pyfuntides.model as FTModel
 
-from makutu.tools.kokkosarrays import funtides_array
+from makutu.tools.kokkosarrays import copy_to_device, funtides_array
 
 
 # ---------------------------------------------------------------------------
@@ -44,7 +44,7 @@ def _kk(arr, dtype=kokkos.float32):
     regardless of the stride difference between source and destination.
     """
     kk = funtides_array(arr.shape, dtype=dtype)
-    np.array(kk, copy=False)[:] = arr
+    copy_to_device(kk, arr)
     return kk
 
 

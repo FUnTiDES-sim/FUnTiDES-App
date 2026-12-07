@@ -111,7 +111,8 @@ class BlocksMesh2D:
         mask = v > 0
         self.vel[mask] = v[mask]
         vp_n = self._interpolation() @ self.vel.T.ravel()
-        np.array(self._arrays["vp_node"], copy=False)[...] = vp_n.astype(np.float32)
+        from makutu.tools.kokkosarrays import copy_to_device
+        copy_to_device(self._arrays["vp_node"], vp_n.astype(np.float32))
 
     def _unit_mass(self):
         """Masse nodale pour un coefficient unité : somme sur les éléments de |det J| w."""

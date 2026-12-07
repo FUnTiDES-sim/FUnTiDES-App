@@ -293,10 +293,11 @@ class StructuredMesh:
         iz = int(iz) if iz is not None else self.ez // 2
 
         # FUnTiDES order (bottom layer first) -> seismic order (surface first)
-        vp_3d  = np.array(self.kk_model_vp,  copy=False).reshape(self.ez, self.ey, self.ex)[::-1]
+        from makutu.tools.kokkosarrays import to_numpy
+        vp_3d  = to_numpy(self.kk_model_vp).reshape(self.ez, self.ey, self.ex)[::-1]
         fields = [("Vp  [m/s]", vp_3d, "hot_r")]
         if self.kk_model_rho is not None:
-            rho_3d = np.array(self.kk_model_rho, copy=False).reshape(self.ez, self.ey, self.ex)[::-1]
+            rho_3d = to_numpy(self.kk_model_rho).reshape(self.ez, self.ey, self.ex)[::-1]
             fields.append(("Rho [kg/m³]", rho_3d, "Blues"))
 
         n_fields = len(fields)

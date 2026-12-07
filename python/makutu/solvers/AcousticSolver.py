@@ -8,7 +8,7 @@ import kokkos
 import pyfuntides.solver as FTSolver
 
 from .WaveSolver import WaveSolver
-from ..tools.kokkosarrays import funtides_array
+from ..tools.kokkosarrays import copy_to_device, funtides_array, to_numpy
 
 
 class AcousticSolver(WaveSolver):
@@ -157,7 +157,7 @@ class AcousticSolver(WaveSolver):
                 # Python path: weighted sum over the receiver element nodes.
                 # Current field of the data (time t, as sample_field_at): the
                 # buffers alternate at each swap, kk_pn_curr is not always it.
-                pn = np.array(data.get_current_field(0), copy=False)
+                pn = to_numpy(data.get_current_field(0))
                 self._seismogram[idx, self._rcv_valid_pos] = np.sum(
                     pn[self._rcv_elem_nodes] * self._rcv_weights_arr, axis=1)
             else:
@@ -170,7 +170,7 @@ class AcousticSolver(WaveSolver):
         else:
             # Nearest-node fallback: direct read of the current field (the
             # buffers alternate at each swap, kk_pn_curr is not always it)
-            pn = np.array(data.get_current_field(0), copy=False)
+            pn = to_numpy(data.get_current_field(0))
             self._seismogram[idx, self._rcv_valid_pos] = pn[self._rcv_valid_nodes]
         self._seismo_idx = idx + 1
 
@@ -218,9 +218,9 @@ class AcousticSolver(WaveSolver):
     def resetWaveField(self):
         """Reset pressure wavefield and seismogram to zero for a new shot."""
         if self.kk_pn_prev is not None:
-            np.array(self.kk_pn_prev, copy=False)[:] = 0.0
+            copy_to_device(self.kk_pn_prev, 0.0)
         if self.kk_pn_curr is not None:
-            np.array(self.kk_pn_curr, copy=False)[:] = 0.0
+            copy_to_device(self.kk_pn_curr, 0.0)
         if self._seismogram is not None:
             self._seismogram[:] = 0.0
             self._seismo_idx = 0
@@ -331,7 +331,7 @@ class AcousticSolver(WaveSolver):
             self.execute(t)
             k = t + 1                                    # the current field is p^(t+1)
             if k in keep:
-                fields[k] = np.array(self.data.get_current_field(0), copy=True)
+                fields[k] = to_numpy(self.data.get_current_field(0))
             n = k - 1
             if n in stored:                              # p^(n-1), p^n, p^(n+1) available
                 self._pdd[n] = self._packSnapshot(
@@ -449,11 +449,11 @@ class AcousticSolver(WaveSolver):
         if nodal:
             table = None
         else:
-            vp = np.array(self.kk_model_vp, copy=False).astype(np.float64)
+            vp = to_numpy(self.kk_model_vp).astype(np.float64)
             table, weights = self._elementNodeTable()
             if vp.size != table.shape[0]:
                 raise NotImplementedError("gradient: the model must be defined on the elements")
-            rho = (np.array(self.kk_model_rho, copy=False).astype(np.float64)
+            rho = (to_numpy(self.kk_model_rho).astype(np.float64)
                    if self.kk_model_rho is not None else np.ones_like(vp))
 
         # Adjoint sources: the receivers of this rank, with their weights
@@ -478,11 +478,11 @@ class AcousticSolver(WaveSolver):
         n_steps, dtr = self.n_time_steps, self.dtSeismoRecorded
         t = np.arange(n_steps + 1) * self.dt
         trec = np.arange(residual.shape[0]) * dtr
-        rhs = np.array(self.kk_RHSTerm, copy=False)
-        rhs[:] = 0.0
+        rhs = np.zeros(tuple(self.kk_RHSTerm.shape), dtype=np.float32)
         for k, j in enumerate(on_rank):
             r = np.interp(t, trec, residual[:, j], right=0.0)
             rhs[k, :] = r[n_steps:0:-1].astype(np.float32)
+        copy_to_device(self.kk_RHSTerm, rhs)
 
         # Adjoint run; lambda^n = current field after execute(N - 1 - n)
         self.resetWaveField()
@@ -494,7 +494,7 @@ class AcousticSolver(WaveSolver):
             self.execute(j)
             m = n_steps - 1 - j
             if m in self._pdd:
-                lam = np.array(self.data.get_current_field(0), copy=False)
+                lam = to_numpy(self.data.get_current_field(0))
                 pdd = self._unpackSnapshot(self._pdd.pop(m))
                 if nodal:
                     grad_m += step * lam * pdd

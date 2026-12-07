@@ -20,9 +20,9 @@ _INTERIOR, _DAMPING, _SURFACE = 0, 1, 3
 
 def _kk(arr, dtype=None):
     import kokkos
-    from makutu.tools.kokkosarrays import funtides_array
+    from makutu.tools.kokkosarrays import copy_to_device, funtides_array
     kk = funtides_array(arr.shape, dtype=kokkos.float32 if dtype is None else dtype)
-    np.array(kk, copy=False)[...] = arr
+    copy_to_device(kk, arr)
     return kk
 
 
@@ -109,7 +109,8 @@ class FuntidesBlocks2D:
         self.n_segments = set_interface_operator(self.solver, m) if with_interfaces else 0
 
     def mass(self):
-        return np.array(self.solver.get_mass_matrix(), copy=False).copy()
+        from makutu.tools.kokkosarrays import to_numpy
+        return to_numpy(self.solver.get_mass_matrix())
 
     def _data(self, cur=None):
         import kokkos
@@ -126,7 +127,8 @@ class FuntidesBlocks2D:
         """K u (raideur des blocs + opérateur d'interface), calculé par FUnTiDES."""
         data, arrs = self._data(u)
         self.solver.compute_forces(1e-3, 0, data)
-        return np.array(self.solver.get_force_vector(0), copy=False).astype(float)
+        from makutu.tools.kokkosarrays import to_numpy
+        return to_numpy(self.solver.get_force_vector(0)).astype(float)
 
     def dt_max(self, iterations=60, seed=0):
         """Pas stable du saute-mouton, 2 / sqrt(lambda_max(M^-1 K)), par itération de puissance sur
@@ -150,6 +152,7 @@ class FuntidesBlocks2D:
         Retourne traces (nt, nrec) et instantanés (dict pas -> image si raster)."""
         import kokkos
         import pyfuntides.solver as FTSolver
+        from makutu.tools.kokkosarrays import to_numpy
         m, N = self.m, self.m.order
         npe = (N + 1) ** 2
         ip, ex, ez, xi, eta = m.locate(*source)
@@ -184,7 +187,7 @@ class FuntidesBlocks2D:
             if sampler is not None:
                 traces[n] = sampler.sample(data, 0)
             if (R is not None and sampler is None) or n in snapset:
-                p = np.array(data.get_current_field(0), copy=False)
+                p = to_numpy(data.get_current_field(0))
                 if R is not None and sampler is None:
                     traces[n] = R @ p
                 if n in snapset and raster is not None:

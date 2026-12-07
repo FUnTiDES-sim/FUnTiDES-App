@@ -20,7 +20,7 @@ from numpy.polynomial import legendre
 import kokkos
 import pyfuntides.model as FTModel
 
-from makutu.tools.kokkosarrays import funtides_array
+from makutu.tools.kokkosarrays import copy_to_device, funtides_array
 
 _BOUNDARY_INTERIOR, _BOUNDARY_DAMPING, _BOUNDARY_SURFACE = 0, 1, 3
 
@@ -35,7 +35,7 @@ def gll_points(order):
 
 def _kk(arr, dtype=kokkos.float32):
     kk = funtides_array(arr.shape, dtype=dtype)
-    np.array(kk, copy=False)[...] = arr
+    copy_to_device(kk, arr)
     return kk
 
 

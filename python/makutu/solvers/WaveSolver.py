@@ -5,7 +5,7 @@ import pyfuntides.solver as FTSolver
 
 from .Solver import Solver
 from .BoundaryComm import BoundaryComm
-from ..tools.kokkosarrays import funtides_array
+from ..tools.kokkosarrays import copy_to_device, funtides_array, to_numpy
 
 # ---------------------------------------------------------------------------
 # GLL Lagrange interpolation helpers
@@ -287,21 +287,21 @@ class WaveSolver(Solver):
         self.kk_RHSElement = funtides_array([n_rhs], dtype=kokkos.int32)
         self.kk_RHSWeights = funtides_array([n_rhs, n_pts])
 
-        np.array(self.kk_RHSElement, copy=False)[:] = self.sourceElementIndices
+        # Filled on the host, then copied to the views (device memory on a GPU build)
+        copy_to_device(self.kk_RHSElement, np.asarray(self.sourceElementIndices, dtype=np.int32))
 
-        RHSWeights = np.array(self.kk_RHSWeights, copy=False)
         if self.sourceWeights is not None:
-            RHSWeights[:] = np.asarray(self.sourceWeights, dtype=np.float32)
+            copy_to_device(self.kk_RHSWeights, np.asarray(self.sourceWeights, dtype=np.float32))
         else:
-            RHSWeights[:] = 1.0 / n_pts
+            copy_to_device(self.kk_RHSWeights, 1.0 / n_pts)
 
         # Populate source signal if already evaluated
         if self.sourceValue is not None:
-            RHSTerm = np.array(self.kk_RHSTerm, copy=False)
-            RHSTerm[:] = 0.0
+            RHSTerm = np.zeros((n_rhs, n_steps), dtype=np.float32)
             n_copy = min(n_steps, self.sourceValue.shape[0])
             for i in range(n_rhs):
                 RHSTerm[i, :n_copy] = self.sourceValue[:n_copy, 0].astype(np.float32)
+            copy_to_device(self.kk_RHSTerm, RHSTerm)
 
     def _createSolverData(self):
         """Create FUnTiDES solver data object. Implemented by subclasses."""
@@ -398,10 +398,11 @@ class WaveSolver(Solver):
         self.maxTimeSim = (value.shape[0] - 1) * self.dt + self.minTime
 
         if self.kk_RHSTerm is not None:
-            RHSTerm = np.array(self.kk_RHSTerm, copy=False)
+            RHSTerm = to_numpy(self.kk_RHSTerm)
             n_copy = min(value.shape[0], RHSTerm.shape[1])
             for i in range(RHSTerm.shape[0]):
                 RHSTerm[i, :n_copy] = value[:n_copy, 0].astype(np.float32)
+            copy_to_device(self.kk_RHSTerm, RHSTerm)
 
     def updateSourceFrequency(self, freq):
         """
@@ -464,10 +465,11 @@ class WaveSolver(Solver):
             return
         assert self.kk_model_vp is not None, \
             "kk_model_vp must be provided at construction time to use updateVelocityModel"
-        vp = np.array(self.kk_model_vp, copy=False)
+        vp = to_numpy(self.kk_model_vp)
         vel = self._flip_z(np.asarray(vel, dtype=np.float32))
         mask = vel > 0
         vp[mask] = vel[mask]
+        copy_to_device(self.kk_model_vp, vp)
         self.reinitSolver()
 
     def updateDensityModel(self, density):
@@ -483,10 +485,11 @@ class WaveSolver(Solver):
         """
         assert self.kk_model_rho is not None, \
             "kk_model_rho must be provided at construction time to use updateDensityModel"
-        rho = np.array(self.kk_model_rho, copy=False)
+        rho = to_numpy(self.kk_model_rho)
         density = self._flip_z(np.asarray(density, dtype=np.float32))
         mask = density > 0
         rho[mask] = density[mask]
+        copy_to_device(self.kk_model_rho, rho)
         self.reinitSolver()
 
     def getVelocityModel(self):
@@ -502,7 +505,7 @@ class WaveSolver(Solver):
         if hasattr(self.locator, "getVelocityModel"):
             return self.locator.getVelocityModel()
         assert self.kk_model_vp is not None
-        return self._flip_z(np.array(self.kk_model_vp, copy=True))
+        return self._flip_z(to_numpy(self.kk_model_vp))
 
     def getDensityModel(self):
         """
@@ -514,7 +517,7 @@ class WaveSolver(Solver):
                 Seismic order, as :meth:`getVelocityModel`.
         """
         assert self.kk_model_rho is not None
-        return self._flip_z(np.array(self.kk_model_rho, copy=True))
+        return self._flip_z(to_numpy(self.kk_model_rho))
 
     # ------------------------------------------------------------------
     # Time stepping
@@ -570,7 +573,7 @@ class WaveSolver(Solver):
         assert self.data is not None, "the solver must be initialized"
         nx, nz = self.ex * self.order + 1, self.ez * self.order + 1
         shape = (nz, nx) if self.dim == 2 else (nz, self.ey * self.order + 1, nx)
-        field = np.array(self.data.get_current_field(component), copy=True)
+        field = to_numpy(self.data.get_current_field(component))
         return field.reshape(shape)[::-1]
 
     def coordToElementIndex(self, x, y, z):
@@ -761,10 +764,11 @@ class WaveSolver(Solver):
 
         # Zero weights for sources that are not on this rank
         if any(not a for a in src_active) and self.kk_RHSWeights is not None:
-            weights = np.array(self.kk_RHSWeights, copy=False)
+            weights = to_numpy(self.kk_RHSWeights)
             for i, active in enumerate(src_active):
                 if not active:
                     weights[i, :] = 0.0
+            copy_to_device(self.kk_RHSWeights, weights)
 
     def _placeWithLocator(self, source_coords, receiver_coords, sourceWeights=None):
         """Sources and receivers located by ``self.locator`` (point sources with Lagrange

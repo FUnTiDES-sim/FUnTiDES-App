@@ -1,5 +1,7 @@
 import numpy as np
 
+from ..tools.kokkosarrays import copy_to_device, from_numpy, funtides_array, to_numpy
+
 
 class BoundaryComm:
     """
@@ -53,9 +55,9 @@ class BoundaryComm:
             ``solver.get_force_vector(c)`` or ``solver.get_mass_matrix()``).
             Modified **in-place**.
         """
-        # Zero-copy numpy view (FUnTiDES returns Kokkos views, which do not
-        # support fancy indexing)
-        field_view = np.array(field_view, copy=False)
+        if not isinstance(field_view, np.ndarray):
+            self._sync_view(field_view)
+            return
         # Right neighbour
         if self.rank < self.size - 1:
             recv = np.zeros(self.buf_size, dtype=np.float32)
@@ -77,3 +79,41 @@ class BoundaryComm:
                 source=self.rank - 1,
             )
             field_view[self.idx_left] += recv
+
+    def _exchange(self, values, neighbour):
+        """Send values to neighbour, return the values it sends back."""
+        recv = np.zeros(self.buf_size, dtype=np.float32)
+        self.comm.Sendrecv(sendbuf=np.ascontiguousarray(values, dtype=np.float32), dest=neighbour,
+                           recvbuf=recv, source=neighbour)
+        return recv
+
+    def _sync_view(self, view):
+        """
+        sync_accumulate on a Kokkos view, by explicit copies (the view may be in device memory).
+
+        With pyfuntides.solver.gather_nodes / scatter_add_nodes, the face values are packed on the
+        device and only these buffers are copied; otherwise the whole field goes through the host.
+        """
+        try:
+            import pyfuntides.solver as Solver
+            device_pack = hasattr(Solver, "gather_nodes")
+        except ImportError:
+            device_pack = False
+        if not device_pack:
+            host = to_numpy(view)
+            self.sync_accumulate(host)
+            copy_to_device(view, host)
+            return
+        if not hasattr(self, "_kk_buffer"):
+            self._kk_idx_left = from_numpy(self.idx_left)
+            self._kk_idx_right = from_numpy(self.idx_right.astype(np.int32))
+            self._kk_buffer = funtides_array([self.buf_size])
+        faces = []
+        if self.rank < self.size - 1:
+            faces.append((self._kk_idx_right, self.rank + 1))
+        if self.rank > 0:
+            faces.append((self._kk_idx_left, self.rank - 1))
+        for idx, neighbour in faces:
+            Solver.gather_nodes(view, idx, self._kk_buffer)
+            copy_to_device(self._kk_buffer, self._exchange(to_numpy(self._kk_buffer), neighbour))
+            Solver.scatter_add_nodes(view, idx, self._kk_buffer)

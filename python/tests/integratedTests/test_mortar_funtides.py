@@ -14,6 +14,7 @@ pytestmark = pytest.mark.skipif(not hasattr(FTSolver.Solver, "set_interface_oper
 
 from makutu.mortar import Mortar2D, patch_grid, ricker  # noqa: E402
 from makutu.mortar.funtides2d import FuntidesBlocks2D  # noqa: E402
+from makutu.tools.kokkosarrays import to_numpy  # noqa: E402
 
 
 def _nodal(x, z):
@@ -29,7 +30,7 @@ def test_funtides_blocks_match_the_prototype(order, figure_path):
     assert f.n_segments > 0
     assert np.abs(f.mass() - m.M).max() < 1e-5 * m.M.max()
     # outer absorbing boundary only: interface edges are not damped, even at block corners
-    damping = np.array(f.solver.get_damping_matrix(0), copy=False)
+    damping = to_numpy(f.solver.get_damping_matrix(0))
     assert np.abs(damping - m.C).max() < 1e-5 * m.C.max()
     u = np.random.default_rng(1).standard_normal(m.ndof)
     Ku = m.K @ u
