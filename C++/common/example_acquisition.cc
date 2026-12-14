@@ -120,8 +120,11 @@ float InterpolateNodal(const Mesh& mesh, const vectorReal::host_mirror_type& fie
 }
 
 float InterpolateElemental(const arrayReal& field, const PointInElement& point) {
-  auto dofs = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{},
-                                                  Kokkos::subview(field, point.element, Kokkos::ALL()));
+  // With LayoutLeft (GPU), the dofs of an element are strided in memory, and Kokkos copies only contiguous
+  // views between device and host memory: gather them on the device first.
+  vectorReal element_dofs(Kokkos::view_alloc(Kokkos::WithoutInitializing, "element_dofs"), field.extent(1));
+  Kokkos::deep_copy(element_dofs, Kokkos::subview(field, point.element, Kokkos::ALL()));
+  auto const dofs = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, element_dofs);
   float value = 0.f;
   for (int d = 0; d < static_cast<int>(dofs.extent(0)); ++d) value += dofs(d) * point.h_weights(0, d);
   return value;
