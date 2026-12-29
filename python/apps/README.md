@@ -13,6 +13,7 @@ Marmousi data preparation, expected results) are in the `FUnTiDES-examples` repo
 | `mesh/seismesh_from_sep.py` | Mesh adapted to a SEP model and to the source frequency (2-D quadrilaterals, 3-D hexahedra, 2:1 doubling layers), for `GmshMesh` |
 | `mortar/` | 2-D blocks glued by SIPG (mortar) and hybrid SEM + DG triangles: comparisons, meshes and costs, FUnTiDES shots; reference document in `mortar/doc`; see its README |
 | `mesh/gmsh_mesh.py` | Gmsh meshes: conversion to MSH 2.2, Hex8 box and Q4 rectangle generators, description through FUnTiDES; see its README |
+| `mpi/bench_exchange.py` | Exchange of the shared nodes between MPI ranks: check of the sums, time through the host and from GPU to GPU |
 | `acquisition/` | `create_equispaced_segy.py`, `check_acquisition.py`, `decision_create.py`: regular acquisitions, checks and maps, decision files |
 | `display/` | `showVelocityModel.py`, `showSeismicTraces.py`, `showFullGradient.py`: plots of models, traces, gradients and illumination (`--png` to save them) |
 | `fullWaveformInversion/fwi.py` | Full-waveform inversion (acoustic; shots dealt out to the MPI ranks with `mpirun`); see its README |

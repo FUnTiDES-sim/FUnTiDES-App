@@ -51,3 +51,31 @@ def select_gpu(environ=None, ngpus=None):
     device = devices[local_rank(environ) % len(devices)]
     environ["CUDA_VISIBLE_DEVICES"] = device
     return device
+
+
+def mpi_reads_gpu(comm=None, environ=None):
+    """
+    True if MPI accepts device memory (CUDA-aware), on every rank of ``comm``.
+
+    ``MAKUTU_GPU_DIRECT=1`` or ``0`` decides; otherwise the library is asked: Open MPI
+    (``MPIX_Query_cuda_support``), Cray MPICH (``MPICH_GPU_SUPPORT_ENABLED=1``). False if unknown: the
+    messages then go through the host, which always works.
+    """
+    environ = os.environ if environ is None else environ
+    choice = environ.get("MAKUTU_GPU_DIRECT", "")
+    if choice not in ("", "0", "1"):
+        raise ValueError(f"MAKUTU_GPU_DIRECT must be 0 or 1, not {choice!r}")
+    if choice:
+        answer = choice == "1"
+    elif environ.get("MPICH_GPU_SUPPORT_ENABLED"):
+        answer = environ["MPICH_GPU_SUPPORT_ENABLED"] == "1"
+    else:
+        import ctypes
+        from mpi4py import MPI
+        try:
+            answer = bool(ctypes.CDLL(MPI.__file__).MPIX_Query_cuda_support())
+        except (AttributeError, OSError):            # not Open MPI
+            answer = False
+    if comm is not None:
+        answer = all(comm.allgather(answer))
+    return answer

@@ -9,14 +9,14 @@ import numpy as np
 import pytest
 
 pytest.importorskip("gmsh")
-FTModel = pytest.importorskip("pyfuntides.model")
+FTSolver = pytest.importorskip("pyfuntides.solver")
 
 from makutu.mesh import generateHexBox, generateQuadRectangle, metisPartition, writePartition  # noqa: E402
 from makutu.mesh.partfiles import isPartitioned  # noqa: E402
 
 pytestmark = [
     pytest.mark.skipif(shutil.which("mpirun") is None, reason="mpirun not found"),
-    pytest.mark.skipif(not hasattr(FTModel, "set_boundary_flags"), reason="FUnTiDES without set_boundary_flags")]
+    pytest.mark.skipif(not hasattr(FTSolver, "sum_shared_nodes"), reason="FUnTiDES without sum_shared_nodes")]
 
 
 def grid_corners(nx, nz):
@@ -74,6 +74,21 @@ def test_each_rank_reads_its_part(tmp_path, dim, nranks):
         generateHexBox(mesh, (1000.0,) * 3, 8, structured=False, msh_version=4.1)
     run_mpi(nranks, "mpi_part_files.py", mesh, 3)
     run_mpi(nranks, "mpi_part_files.py", mesh, 2, "random")     # parts touching by an edge or a vertex only
+
+
+@pytest.mark.parametrize("nranks", [2, 4])
+def test_exchange_is_exact(nranks):
+    """Sums of the shared nodes: same bits with numpy, through the host and, with a CUDA-aware MPI, on the GPU."""
+    run_mpi(nranks, "../../apps/mpi/bench_exchange.py", "--nodes", 1000, "--repeat", 3)
+
+
+def test_choice_of_the_gpu_direct_exchange():
+    from makutu.tools.gpu import mpi_reads_gpu
+    assert mpi_reads_gpu(environ={"MAKUTU_GPU_DIRECT": "1"}) is True
+    assert mpi_reads_gpu(environ={"MAKUTU_GPU_DIRECT": "0", "MPICH_GPU_SUPPORT_ENABLED": "1"}) is False
+    assert mpi_reads_gpu(environ={"MPICH_GPU_SUPPORT_ENABLED": "1"}) is True
+    with pytest.raises(ValueError):
+        mpi_reads_gpu(environ={"MAKUTU_GPU_DIRECT": "yes"})
 
 
 def test_part_files_follow_the_mesh(tmp_path):
