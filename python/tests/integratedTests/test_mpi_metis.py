@@ -49,9 +49,10 @@ def vertices(mesh, dim):
     return xyz
 
 
-def run_shot(nranks, mesh, output):
+def run_shot(nranks, mesh, output, *args):
     # -m mpi4py: an exception on one rank stops the others instead of leaving them waiting
-    cmd = ["mpirun", "-np", str(nranks), "--oversubscribe", sys.executable, "-m", "mpi4py", SCRIPT, str(mesh), str(output)]
+    cmd = ["mpirun", "-np", str(nranks), "--oversubscribe", sys.executable, "-m", "mpi4py", SCRIPT, str(mesh), str(output),
+           *map(str, args)]
     # Kokkos takes every core on each rank by default: share them
     env = dict(os.environ, OMP_NUM_THREADS=str(max(1, os.cpu_count() // (2 * nranks))), OMP_PROC_BIND="false")
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
@@ -108,4 +109,72 @@ def test_partition_matches_single_process(tmp_path, dim, figure_path):
         fig.savefig(figure_path())
         plt.close(fig)
     # Same discretization, only the order of the float32 sums differs
+    assert max(errors.values()) < 1e-4
+
+
+def add_fast_layer(mesh, dim, height):
+    """Physical tag 11 instead of 10 for the elements below ``height`` (MSH 2.2 ASCII file)."""
+    lines = mesh.read_text().splitlines()
+    start = lines.index("$Nodes") + 2
+    z = {}
+    for line in lines[start:lines.index("$EndNodes")]:
+        n, *xyz = line.split()
+        z[n] = float(xyz[2])
+    changed = 0
+    for i in range(lines.index("$Elements") + 2, lines.index("$EndElements")):
+        w = lines[i].split()
+        corners = w[3 + int(w[2]):]
+        if w[1] == {2: "3", 3: "5"}[dim] and np.mean([z[n] for n in corners]) < height:
+            w[3] = "11"
+            lines[i] = " ".join(w)
+            changed += 1
+    assert changed > 0
+    mesh.write_text("\n".join(lines) + "\n")
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_sponge_on_a_partition(tmp_path, dim, figure_path):
+    """The sponge layers lie on the sides of the whole mesh, with the damping of its largest velocity."""
+    mesh = tmp_path / "mesh.msh"
+    if dim == 2:
+        generateQuadRectangle(mesh, 1000.0, 1000.0, 20.0, structured=False)
+    else:
+        generateHexBox(mesh, (1000.0,) * 3, 20, structured=False)
+    add_fast_layer(mesh, dim, 400.0)               # largest velocity on some of the ranks only
+    width = 250.0
+    runs = {}
+    for n, sponge in ((1, 0.0), (1, width), (2, width), (7, width)):
+        out = tmp_path / f"np{n}_{sponge:.0f}.npz"
+        np.save(str(out) + ".nodes.npy", vertices(mesh, dim))
+        runs[n, sponge] = run_shot(n, mesh, out, sponge)
+    ref = runs[1, width]["traces"].astype(np.float64)
+    errors = {n: np.linalg.norm(runs[n, width]["traces"] - ref) / np.linalg.norm(ref) for n in (2, 7)}
+    effect = np.linalg.norm(runs[1, 0.0]["traces"] - ref) / np.linalg.norm(ref)
+    print(f"[ METIS sponge {dim}-D ] relative difference with one process: "
+          + ", ".join(f"{n} ranks {e:.1e}" for n, e in errors.items()) + f"; with / without sponge: {effect:.1e}")
+    if figure_path():
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(1, 4, figsize=(21, 4.8))
+        peak = None
+        for a, key, title in ((ax[0], (1, 0.0), "sans couche, 1 rang"), (ax[1], (1, width), "couches 250 m, 1 rang"),
+                              (ax[2], (7, width), "couches 250 m, 7 rangs")):
+            f = runs[key]["field"]
+            f = f[np.abs(f[:, 1] - 500.0) < 30.0] if dim == 3 else f
+            peak = peak or 0.5 * np.abs(f[:, 3]).max()
+            im = a.scatter(f[:, 0], f[:, 2], c=f[:, 3], s=4, cmap="seismic", vmin=-peak, vmax=peak)
+            a.set(title=f"pression à 0,7 s : {title}", xlabel="x (m)", ylabel="hauteur (m)", aspect="equal")
+            fig.colorbar(im, ax=a, shrink=0.8)
+        time = np.arange(len(ref)) * 5e-4
+        for n, e in errors.items():
+            d = np.abs(runs[n, width]["traces"] - ref).max(axis=1) / np.abs(ref).max()
+            ax[3].semilogy(time, d + 1e-12, label=f"{n} rangs, écart relatif {e:.1e}")
+        ax[3].set(title="écart max avec 1 rang / amplitude max", xlabel="t (s)")
+        ax[3].legend()
+        fig.tight_layout()
+        figure_path().parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(figure_path())
+        plt.close(fig)
+    assert effect > 1e-2
     assert max(errors.values()) < 1e-4

@@ -118,6 +118,7 @@ class Solver:
             self.order,
             dim=self.dim,
         )
+        self._setSpongeDomain()
         self.solver.compute_fe_init(
             self.model, self.sponge_size, self.surface_sponge, self.taper_delta
         )
@@ -132,6 +133,7 @@ class Solver:
 
     def reinitSolver(self):
         """Recompute mass/stiffness matrices from the current model state."""
+        self._setSpongeDomain()
         self.solver.compute_fe_init(
             self.model, self.sponge_size, self.surface_sponge, self.taper_delta
         )
@@ -139,6 +141,24 @@ class Solver:
             self.solver_setup(self.solver)
         if self._mpi_active():
             self._sync_mass_matrix()
+
+    def _spongeBox(self):
+        """Box (lower, upper) of the whole domain in mesh coordinates, None: that of the model."""
+        return None
+
+    def _setSpongeDomain(self):
+        """
+        Give the sponge the box and the largest velocity of the whole domain: on a part of a
+        distributed mesh, the solver only knows the local ones. The largest velocity is
+        computed again at each call (the model may have changed).
+        """
+        box = self._spongeBox() if any(s > 0 for s in self.sponge_size) else None
+        if box is None:
+            return
+        vmax = float(self.model.get_max_speed())
+        if self._mpi_active():
+            vmax = max(self.comm.allgather(vmax))
+        self.solver.set_sponge_domain([float(v) for v in box[0]], [float(v) for v in box[1]], vmax)
 
     def finalize(self):
         """Finalize Kokkos."""

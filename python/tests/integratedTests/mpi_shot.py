@@ -1,7 +1,7 @@
 """
 Acoustic shot with the X-axis MPI domain decomposition of StructuredMesh.
 
-Run with ``mpirun -np N python mpi_shot.py OUTPUT.npy``: rank 0 writes the
+Run with ``mpirun -np N python mpi_shot.py OUTPUT.npy [SPONGE]`` (width of the sponge layers, m): rank 0 writes the
 pressure at the receivers (already reduced over the ranks).
 Used by test_mpi_decomposition.py.
 """
@@ -32,14 +32,15 @@ RECEIVERS = [[x, 776.3, 808.7] for x in np.linspace(100.0, 1400.0, 14)]
 SOURCE = [525.0, 775.0, 775.0]
 
 
-def main(output):
+def main(output, sponge=0.0):
     comm = MPI.COMM_WORLD
     size = comm.Get_size()
     mesh = StructuredMesh(shots.L, shots.L, shots.L, shots.NE, shots.NE, shots.NE,
                           order=shots.ORDER, comm=comm if size > 1 else None)
     kwargs = shots.solver_kwargs(DT, TMAX)
     kwargs.update(lx=mesh.lx, ex=mesh.ex, origin_x=mesh.origin_x,
-                  comm=comm if size > 1 else None)
+                  comm=comm if size > 1 else None, sponge_size=[float(sponge)] * 3, surface_sponge=True,
+                  taper_delta=1e-3)
     solver = AcousticSolver(
         model=mesh.model,
         mesh_type=FTSolver.MeshType.UNSTRUCT if mesh.heterogeneous else FTSolver.MeshType.STRUCT,
@@ -54,5 +55,5 @@ def main(output):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])
     kokkos.finalize()

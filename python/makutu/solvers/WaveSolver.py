@@ -265,9 +265,6 @@ class WaveSolver(Solver):
             if self.locator is not None:
                 raise ValueError("comm given with a mesh that is not distributed: build it with comm")
         if self._mpi_active() and shared_nodes is not None:
-            if any(s > 0 for s in self.sponge_size):
-                # The solvers take vmax (and the box in 2-D) from the local mesh
-                raise NotImplementedError("sponge layers on a partitioned mesh; use the absorbing boundaries")
             self.boundary_comm = SharedNodeComm(self.comm, shared_nodes)
 
         # Build BoundaryComm BEFORE super().initialize() so that
@@ -285,6 +282,14 @@ class WaveSolver(Solver):
         if self.sourceElementIndices is not None:
             self._allocateRHS()
             self._createSolverData()
+
+    def _spongeBox(self):
+        if getattr(self.locator, "lower", None) is not None:       # GmshMesh: box of the whole mesh
+            return self.locator.lower, self.locator.upper
+        if not self._mpi_active():
+            return None
+        ends = self.comm.allgather((self.origin_x, self.origin_x + self.lx))     # slabs along X
+        return (min(e[0] for e in ends), 0.0, 0.0), (max(e[1] for e in ends), self.ly, self.lz)
 
     def _allocateWavefield(self):
         """Allocate wavefield kokkos arrays. Implemented by subclasses."""

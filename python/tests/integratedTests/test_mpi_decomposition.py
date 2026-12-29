@@ -13,8 +13,8 @@ SCRIPT = os.path.join(os.path.dirname(__file__), "mpi_shot.py")
 pytestmark = pytest.mark.skipif(shutil.which("mpirun") is None, reason="mpirun not found")
 
 
-def run_shot(nranks, output):
-    cmd = ["mpirun", "-np", str(nranks), "--oversubscribe", sys.executable, SCRIPT, str(output)]
+def run_shot(nranks, output, *args):
+    cmd = ["mpirun", "-np", str(nranks), "--oversubscribe", sys.executable, SCRIPT, str(output), *map(str, args)]
     # env: the Python copy of the environment. If MPI was initialised in this process
     # (makutu imports mpi4py.MPI), OpenMPI has changed the C environment, and an
     # mpirun child inheriting it fails.
@@ -36,6 +36,14 @@ def test_decomposition_matches_single_process(tmp_path, reference, nranks):
     split = run_shot(nranks, tmp_path / f"split{nranks}.npy")
     assert split.shape == ref.shape
     # Same discretization, only the summation order of the shared nodes differs
+    assert np.linalg.norm(split - ref) / np.linalg.norm(ref) < 1e-4
+
+
+def test_sponge_with_mpi(tmp_path, reference):
+    """The sponge lies on the sides of the whole domain, not on those of each slab."""
+    ref = run_shot(1, tmp_path / "sponge1.npy", 300.0)
+    split = run_shot(3, tmp_path / "sponge3.npy", 300.0)
+    assert np.linalg.norm(ref - reference) > 1e-2 * np.linalg.norm(reference)      # the sponge acts
     assert np.linalg.norm(split - ref) / np.linalg.norm(ref) < 1e-4
 
 

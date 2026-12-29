@@ -1,8 +1,8 @@
 """
 Acoustic shot on a Gmsh mesh partitioned by METIS.
 
-Run with ``mpirun -np N python mpi_gmsh_shot.py MESH.msh OUTPUT.npz``: rank 0 writes the traces
-(reduced over the ranks) and the partition. Used by test_mpi_metis.py.
+Run with ``mpirun -np N python mpi_gmsh_shot.py MESH.msh OUTPUT.npz [SPONGE]`` (width of the sponge
+layers, m): rank 0 writes the traces (reduced over the ranks), the last field and the partition. Used by test_mpi_metis.py.
 """
 
 import os
@@ -34,9 +34,9 @@ def points(dim):
                                    for z in (45.0, 500.0)]
 
 
-def main(filename, output):
+def main(filename, output, sponge=0.0):
     comm = MPI.COMM_WORLD
-    mesh = GmshMesh(filename, 2, {10: (1500.0, 1000.0)}, comm=comm)
+    mesh = GmshMesh(filename, 2, {10: (1500.0, 1000.0), 11: (2500.0, 1000.0)}, comm=comm)
     source, receivers = points(mesh.dim)
     if mesh.partition is not None:
         assert np.array_equal(np.flatnonzero(mesh.element_rank == comm.Get_rank()), mesh.partition.elements)
@@ -45,15 +45,19 @@ def main(filename, output):
     solver = AcousticSolver(implem_type=FTSolver.ImplemType.MAKUTU, mesh_type=FTSolver.MeshType.UNSTRUCT,
                             model_location=FTSolver.ModelLocationType.ONELEMENTS, dt=DT, minTime=0.0,
                             maxTime=TMAX, dtSeismo=DT, sourceType="ricker2", sourceFreq=8.0,
+                            sponge_size=[float(sponge)] * 3, surface_sponge=True, taper_delta=1e-3,
                             **mesh.solver_kwargs())
     solver.initialize()
     solver.updateSourceAndReceiversFromCoords([source], receivers)
     solver.evaluateSource()
     for t in range(solver.n_time_steps):
         solver.execute(t)
+    current = to_numpy(solver.data.get_current_field(0))
+    xyz = np.array([[mesh.model.node_coord(n, a) for a in range(3)] for n in range(current.size)])
+    field = comm.gather(np.column_stack([xyz, current]), root=0)
     if mesh.partition is not None:
         # The copies of a shared node are the same float32: otherwise they drift apart
-        copies = comm.gather((mesh.partition.nodes, to_numpy(solver.data.get_current_field(0))), root=0)
+        copies = comm.gather((mesh.partition.nodes, current), root=0)
         if comm.Get_rank() == 0:
             nodes, values = (np.concatenate(c) for c in zip(*copies))
             first = np.unique(nodes, return_index=True)[1]
@@ -66,7 +70,8 @@ def main(filename, output):
         assert sum(held) == len(receivers)              # each receiver on one rank only
         np.savez(output, traces=traces, centres=np.concatenate(centres),
                  rank=np.repeat(np.arange(len(centres)), [len(c) for c in centres]),
-                 max_neighbours=max(map(len, neighbours)), receivers=receivers)
+                 max_neighbours=max(map(len, neighbours)), receivers=receivers,
+                 field=np.concatenate(field))
     try:
         solver.updateSourceAndReceiversFromCoords([source], [[5000.0, 0.0, 10.0]])
     except ValueError:
