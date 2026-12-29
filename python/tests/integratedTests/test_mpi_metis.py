@@ -11,13 +11,12 @@ import pytest
 pytest.importorskip("gmsh")
 FTModel = pytest.importorskip("pyfuntides.model")
 
-from makutu.mesh import generateHexBox, generateQuadRectangle, metisPartition  # noqa: E402
-
-SCRIPT = os.path.join(os.path.dirname(__file__), "mpi_gmsh_shot.py")
+from makutu.mesh import generateHexBox, generateQuadRectangle, metisPartition, writePartition  # noqa: E402
+from makutu.mesh.partfiles import isPartitioned  # noqa: E402
 
 pytestmark = [
     pytest.mark.skipif(shutil.which("mpirun") is None, reason="mpirun not found"),
-    pytest.mark.skipif(not hasattr(FTModel, "extract_partition"), reason="FUnTiDES without extract_partition")]
+    pytest.mark.skipif(not hasattr(FTModel, "set_boundary_flags"), reason="FUnTiDES without set_boundary_flags")]
 
 
 def grid_corners(nx, nz):
@@ -49,15 +48,47 @@ def vertices(mesh, dim):
     return xyz
 
 
-def run_shot(nranks, mesh, output, *args):
+def run_mpi(nranks, script, *args):
     # -m mpi4py: an exception on one rank stops the others instead of leaving them waiting
-    cmd = ["mpirun", "-np", str(nranks), "--oversubscribe", sys.executable, "-m", "mpi4py", SCRIPT, str(mesh), str(output),
-           *map(str, args)]
+    cmd = ["mpirun", "-np", str(nranks), "--oversubscribe", sys.executable, "-m", "mpi4py",
+           os.path.join(os.path.dirname(__file__), script), *map(str, args)]
     # Kokkos takes every core on each rank by default: share them
     env = dict(os.environ, OMP_NUM_THREADS=str(max(1, os.cpu_count() // (2 * nranks))), OMP_PROC_BIND="false")
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
     assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-4000:]
+
+
+def run_shot(nranks, mesh, output, *args):
+    run_mpi(nranks, "mpi_gmsh_shot.py", mesh, output, *args)
     return dict(np.load(output))
+
+
+@pytest.mark.parametrize("nranks", [2, 7])
+@pytest.mark.parametrize("dim", [2, 3])
+def test_each_rank_reads_its_part(tmp_path, dim, nranks):
+    """Each rank reads its own file: same local mesh as the partition of the whole mesh in memory."""
+    mesh = tmp_path / "mesh.msh"
+    if dim == 2:
+        generateQuadRectangle(mesh, 1000.0, 1000.0, 50.0, structured=False)
+    else:
+        generateHexBox(mesh, (1000.0,) * 3, 8, structured=False, msh_version=4.1)
+    run_mpi(nranks, "mpi_part_files.py", mesh, 3)
+    run_mpi(nranks, "mpi_part_files.py", mesh, 2, "random")     # parts touching by an edge or a vertex only
+
+
+def test_part_files_follow_the_mesh(tmp_path):
+    mesh = tmp_path / "mesh.msh"
+    generateQuadRectangle(mesh, 1000.0, 1000.0, 100.0)
+    directory = writePartition(mesh, 3)
+    assert directory == tmp_path / "mesh_np3" and isPartitioned(mesh, 3) and not isPartitioned(mesh, 2)
+    owner = np.load(directory / "element_rank.npy")
+    assert not isPartitioned(mesh, 3, element_rank=owner[::-1])
+    parts = [np.load(directory / f"part_{r:05d}.npz")["elements"] for r in range(3)]
+    assert np.array_equal(np.sort(np.concatenate(parts)), np.arange(len(owner)))
+    generateQuadRectangle(mesh, 1000.0, 1000.0, 80.0)
+    assert not isPartitioned(mesh, 3)
+    with pytest.raises(ValueError):
+        writePartition(mesh, 3, element_rank=np.zeros(5, int))
 
 
 @pytest.mark.parametrize("dim", [2, 3])

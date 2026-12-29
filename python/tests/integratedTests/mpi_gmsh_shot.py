@@ -57,11 +57,12 @@ def main(filename, output, sponge=0.0):
     field = comm.gather(np.column_stack([xyz, current]), root=0)
     if mesh.partition is not None:
         # The copies of a shared node are the same float32: otherwise they drift apart
-        copies = comm.gather((mesh.partition.nodes, current), root=0)
-        if comm.Get_rank() == 0:
-            nodes, values = (np.concatenate(c) for c in zip(*copies))
-            first = np.unique(nodes, return_index=True)[1]
-            assert first.size < nodes.size and np.array_equal(values, values[first][nodes])
+        assert mesh.shared_nodes
+        requests = [comm.isend((xyz[n], current[n]), dest=r) for r, n in mesh.shared_nodes.items()]
+        for r, n in mesh.shared_nodes.items():
+            there, values = comm.recv(source=r)
+            assert np.abs(there - xyz[n]).max() < 1e-2 and np.array_equal(values, current[n])
+        MPI.Request.waitall(requests)
     traces = solver.getPressureAtReceivers()
     held = comm.gather(int(sum(e >= 0 for e in solver.receiverElementIndices)), root=0)
     neighbours = comm.gather(sorted(mesh.shared_nodes or {}), root=0)

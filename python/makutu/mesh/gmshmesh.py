@@ -297,10 +297,13 @@ class GmshMesh:
         dim : {2, 3}, optional
             Dimension of the mesh. Default: from the file (3 if it holds hexahedra)
         comm : mpi4py communicator, optional
-            Distribute the mesh over the ranks: each one keeps the elements of its METIS part
-            (every rank reads the whole file). ``model`` is then the local mesh
+            Distribute the mesh over the ranks: each one reads its METIS part only, from its own
+            file (:mod:`makutu.mesh.partfiles`; rank 0 writes the parts if they are missing or
+            older than the mesh). ``model`` is then the local mesh
         element_rank : array of int, optional
-            Rank of each element of the file, instead of METIS
+            Rank of each element of the file, instead of METIS (used on rank 0)
+        partition_directory : str or Path, optional
+            Directory of the part files, seen by every rank. Default: ``mesh_npN`` next to ``mesh.msh``
 
     Attributes
     ----------
@@ -310,13 +313,14 @@ class GmshMesh:
             Mesh height of the depth z = 0 (highest node)
         lower, upper : np.ndarray
             Bounding box of the whole mesh, (x, y, z), mesh coordinates
-        partition : pyfuntides MeshPartition or None
-            Local elements, nodes and shared nodes of a distributed mesh
+        partition : makutu.mesh.partfiles.Part or None
+            Local elements and shared nodes of a distributed mesh
         element_rank : np.ndarray or None
             Rank of each element of the whole distributed mesh
     """
 
-    def __init__(self, filename, order, materials, boundaries=None, dim=None, comm=None, element_rank=None):
+    def __init__(self, filename, order, materials, boundaries=None, dim=None, comm=None, element_rank=None,
+                 partition_directory=None):
         self.filename = Path(filename)
         self.order = int(order)
         if isinstance(materials, (str, os.PathLike)):
@@ -324,26 +328,27 @@ class GmshMesh:
         self.materials = {int(t): (tuple(map(float, m)) if np.ndim(m) else (float(m), 1.0))
                           for t, m in materials.items()}
 
-        with tempfile.TemporaryDirectory() as tmp:
-            path = self.filename
-            if mshVersion(path) != (2.2, False):
-                path = Path(tmp) / "mesh22.msh"
-                convertToMsh22(self.filename, path)
-            self.dim = dim or self._dimension(path)
-            if boundaries is None:
-                boundaries = self._boundariesFromNames(physicalNames(path))
-            self.boundaries = {int(t): self._flag(f) for t, f in boundaries.items()}
-            reader = FTModel.read_gmsh_3d if self.dim == 3 else FTModel.read_gmsh_2d
-            self.data = reader(str(path), self.order,
-                               {t: FTModel.GmshAcousticMaterial(vp, rho)
-                                for t, (vp, rho) in self.materials.items()},
-                               self.boundaries)
         self.comm = comm if comm is not None and comm.Get_size() > 1 else None
         self.partition = self.element_rank = None
+        gmsh_materials = {t: FTModel.GmshAcousticMaterial(vp, rho) for t, (vp, rho) in self.materials.items()}
         if self.comm is not None:
-            from .partition import partitionData
-            self.partition, self.element_rank = partitionData(self.data, self.comm, element_rank)
-            self.data = self.partition.data
+            from .partfiles import readPart
+            self.dim, self.boundaries, self.data, self.partition = readPart(
+                self.comm, self.filename, self.order, gmsh_materials,
+                lambda dim, names: self._boundaryFlags(boundaries, dim, names), partition_directory, element_rank)
+            if dim not in (None, self.dim):
+                raise ValueError(f"{self.filename}: {self.dim}-D mesh, dim={dim} asked")
+            self.element_rank = self.partition.element_rank
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = self.filename
+                if mshVersion(path) != (2.2, False):
+                    path = Path(tmp) / "mesh22.msh"
+                    convertToMsh22(self.filename, path)
+                self.dim = dim or self._dimension(path)
+                self.boundaries = self._boundaryFlags(boundaries, self.dim, physicalNames(path))
+                reader = FTModel.read_gmsh_3d if self.dim == 3 else FTModel.read_gmsh_2d
+                self.data = reader(str(path), self.order, gmsh_materials, self.boundaries)
         self.model = FTModel.ModelUnstruct_f32_i32(self.data)
         if self.dim == 3:
             self.model.build_face_connectivity()   # needed by the 3-D SEM solvers
@@ -371,12 +376,14 @@ class GmshMesh:
                     return 2
         raise ValueError(f"{path}: no $Elements section")
 
-    def _boundariesFromNames(self, names):
-        groups = {tag: name for (d, tag), name in names.items() if d == self.dim - 1}
-        if not groups:
-            raise ValueError(f"{self.filename}: no named boundary group; give the boundaries")
-        return {tag: "surface" if ("free" in name.lower() or "surface" in name.lower()) else "damping"
-                for tag, name in groups.items()}
+    def _boundaryFlags(self, boundaries, dim, names):
+        """``{physical_tag: BoundaryFlag}``, from the names of the groups if ``boundaries`` is None."""
+        if boundaries is None:
+            boundaries = {tag: "surface" if ("free" in name.lower() or "surface" in name.lower()) else "damping"
+                          for (d, tag), name in names.items() if d == dim - 1}
+            if not boundaries:
+                raise ValueError(f"{self.filename}: no named boundary group; give the boundaries")
+        return {int(t): self._flag(f) for t, f in boundaries.items()}
 
     @staticmethod
     def _flag(flag):
@@ -389,18 +396,11 @@ class GmshMesh:
 
     def _cornerCoordinates(self):
         """Vertices of the elements, shape (n_elem, 2**dim, dim), mesh coordinates (x[, y], z)."""
-        m, p = self.model, self.order
-        ne = m.get_number_of_elements()
-        axes = (0, 2) if self.dim == 2 else (0, 1, 2)
-        nv = 2 ** self.dim
-        corners = np.empty((ne, nv, self.dim))
-        for v in range(nv):
-            bits = [((v >> d) & 1) * p for d in range(self.dim)]
-            ijk = (bits[0], 0, bits[1]) if self.dim == 2 else tuple(bits)
-            for e in range(ne):
-                n = m.global_node_index(e, *ijk)
-                corners[e, v] = [m.node_coord(n, a) for a in axes]
-        return corners
+        # Gmsh numbering (counterclockwise layers) to (a, b, c) in {0, 1}, a fastest
+        order = [0, 1, 3, 2] if self.dim == 2 else [0, 1, 3, 2, 4, 5, 7, 6]
+        corners = FTModel.corner_nodes(self.data)[:, order]
+        x, y, z = FTModel.node_coordinates(self.data)
+        return np.stack([c[corners] for c in ((x, z) if self.dim == 2 else (x, y, z))], axis=-1).astype(float)
 
     def _xyz(self, point):
         return np.array([point[0], 0.0, point[1]]) if self.dim == 2 else np.asarray(point, float)
