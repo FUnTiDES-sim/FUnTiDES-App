@@ -156,7 +156,7 @@ class Solver:
         return self.comm is not None and self.comm.Get_size() > 1
 
     def _sync_mass_matrix(self):
-        """Synchronise mass-matrix boundary values across X neighbours."""
+        """Synchronise the mass and damping matrices across the neighbour ranks."""
         # boundary_comm is created by WaveSolver after it builds local nx/ny/nz
         if hasattr(self, 'boundary_comm') and self.boundary_comm is not None:
             mass = self.solver.get_mass_matrix()

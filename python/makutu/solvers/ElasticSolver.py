@@ -208,7 +208,7 @@ class ElasticSolver(WaveSolver):
                             elems[self._rcv_valid_pos])
                         self._rcv_weights_arr = np.array(
                             [self.receiverWeights[j] for j in self._rcv_valid_pos],
-                            dtype=np.float32)
+                            dtype=np.float32).reshape(self._rcv_valid_pos.size, (self.order + 1) ** self.dim)
                     for u, seismo in zip(fields, seismos):
                         seismo[idx, self._rcv_valid_pos] = np.sum(
                             u[self._rcv_elem_nodes] * self._rcv_weights_arr, axis=1)

@@ -86,7 +86,7 @@ class AcousticSolver(WaveSolver):
             # float32 array (n_valid, npe) C-contiguous — weights per receiver
             self._rcv_weights_arr = np.ascontiguousarray(
                 np.array([self.receiverWeights[j] for j in self._rcv_valid_pos],
-                         dtype=np.float32))
+                         dtype=np.float32).reshape(self._rcv_valid_pos.size, (self.order + 1) ** self.dim))
             self._rcv_valid_nodes    = None   # not used in this mode
             self._rcv_batch_api      = hasattr(self.solver, "get_wavefield_at_receivers")
             self._rcv_sample_api     = hasattr(self.solver, "sample_field_at")

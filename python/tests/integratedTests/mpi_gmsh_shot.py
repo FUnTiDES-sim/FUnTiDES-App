@@ -1,0 +1,81 @@
+"""
+Acoustic shot on a Gmsh mesh partitioned by METIS.
+
+Run with ``mpirun -np N python mpi_gmsh_shot.py MESH.msh OUTPUT.npz``: rank 0 writes the traces
+(reduced over the ranks) and the partition. Used by test_mpi_metis.py.
+"""
+
+import os
+import sys
+
+import numpy as np
+from mpi4py import MPI
+
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0")
+
+import kokkos  # noqa: E402
+
+kokkos.initialize()
+
+import pyfuntides.solver as FTSolver  # noqa: E402
+
+from makutu.mesh import GmshMesh  # noqa: E402
+from makutu.solvers import AcousticSolver  # noqa: E402
+from makutu.tools.kokkosarrays import to_numpy  # noqa: E402
+
+DT, TMAX = 5e-4, 0.7
+
+
+def points(dim):
+    """Source and receivers; the free surface and the absorbing edges are reached before TMAX."""
+    if dim == 2:
+        return [510.0, 0.0, 330.0], [[x, 0.0, z] for x in (110.0, 500.0, 870.0) for z in (45.0, 500.0, 910.0)]
+    return [510.0, 480.0, 330.0], [[x, y, z] for x in (110.0, 500.0, 870.0) for y in (210.0, 500.0)
+                                   for z in (45.0, 500.0)]
+
+
+def main(filename, output):
+    comm = MPI.COMM_WORLD
+    mesh = GmshMesh(filename, 2, {10: (1500.0, 1000.0)}, comm=comm)
+    source, receivers = points(mesh.dim)
+    if mesh.partition is not None:
+        assert np.array_equal(np.flatnonzero(mesh.element_rank == comm.Get_rank()), mesh.partition.elements)
+    # Mesh vertices as receivers: some lie on the interfaces between the parts
+    receivers = receivers + np.load(output + ".nodes.npy").tolist()
+    solver = AcousticSolver(implem_type=FTSolver.ImplemType.MAKUTU, mesh_type=FTSolver.MeshType.UNSTRUCT,
+                            model_location=FTSolver.ModelLocationType.ONELEMENTS, dt=DT, minTime=0.0,
+                            maxTime=TMAX, dtSeismo=DT, sourceType="ricker2", sourceFreq=8.0,
+                            **mesh.solver_kwargs())
+    solver.initialize()
+    solver.updateSourceAndReceiversFromCoords([source], receivers)
+    solver.evaluateSource()
+    for t in range(solver.n_time_steps):
+        solver.execute(t)
+    if mesh.partition is not None:
+        # The copies of a shared node are the same float32: otherwise they drift apart
+        copies = comm.gather((mesh.partition.nodes, to_numpy(solver.data.get_current_field(0))), root=0)
+        if comm.Get_rank() == 0:
+            nodes, values = (np.concatenate(c) for c in zip(*copies))
+            first = np.unique(nodes, return_index=True)[1]
+            assert first.size < nodes.size and np.array_equal(values, values[first][nodes])
+    traces = solver.getPressureAtReceivers()
+    held = comm.gather(int(sum(e >= 0 for e in solver.receiverElementIndices)), root=0)
+    neighbours = comm.gather(sorted(mesh.shared_nodes or {}), root=0)
+    centres = comm.gather(mesh._corners.mean(axis=1), root=0)
+    if comm.Get_rank() == 0:
+        assert sum(held) == len(receivers)              # each receiver on one rank only
+        np.savez(output, traces=traces, centres=np.concatenate(centres),
+                 rank=np.repeat(np.arange(len(centres)), [len(c) for c in centres]),
+                 max_neighbours=max(map(len, neighbours)), receivers=receivers)
+    try:
+        solver.updateSourceAndReceiversFromCoords([source], [[5000.0, 0.0, 10.0]])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a point outside the mesh must be an error on every rank")
+    del solver, mesh
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])
+    kokkos.finalize()

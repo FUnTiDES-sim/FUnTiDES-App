@@ -5,6 +5,7 @@ import pyfuntides.solver as FTSolver
 
 from .Solver import Solver
 from .BoundaryComm import BoundaryComm
+from .SharedNodeComm import SharedNodeComm
 from ..tools.kokkosarrays import copy_to_device, funtides_array, to_numpy
 
 # ---------------------------------------------------------------------------
@@ -245,8 +246,10 @@ class WaveSolver(Solver):
         then allocate wavefield and RHS arrays.
 
         When an MPI communicator is present and ``size > 1``, a
-        :class:`BoundaryComm` is created for 1-D X boundary synchronisation,
-        and the mass matrix is synchronised before the time loop starts.
+        :class:`SharedNodeComm` (mesh partitioned by METIS, see
+        :class:`~makutu.mesh.gmshmesh.GmshMesh`) or a :class:`BoundaryComm`
+        (slabs along X) is created, and the mass matrix is synchronised before
+        the time loop starts.
         """
         assert self.dt is not None, "dt must be set before initialize()"
         assert self.maxTime is not None, "maxTime must be set before initialize()"
@@ -254,8 +257,18 @@ class WaveSolver(Solver):
         if self.dtSeismo is None:
             self.dtSeismo = self.dt
 
-        if self.dim == 2 and self._mpi_active():
-            raise NotImplementedError("MPI domain decomposition is not available in 2-D yet")
+        shared_nodes = getattr(self.locator, "shared_nodes", None)
+        if self._mpi_active() and shared_nodes is None:
+            if self.dim == 2:
+                raise NotImplementedError("in 2-D, the MPI domain decomposition needs a partitioned mesh "
+                                          "(GmshMesh with comm)")
+            if self.locator is not None:
+                raise ValueError("comm given with a mesh that is not distributed: build it with comm")
+        if self._mpi_active() and shared_nodes is not None:
+            if any(s > 0 for s in self.sponge_size):
+                # The solvers take vmax (and the box in 2-D) from the local mesh
+                raise NotImplementedError("sponge layers on a partitioned mesh; use the absorbing boundaries")
+            self.boundary_comm = SharedNodeComm(self.comm, shared_nodes)
 
         # Build BoundaryComm BEFORE super().initialize() so that
         # Solver._sync_mass_matrix() can find it.
@@ -772,24 +785,35 @@ class WaveSolver(Solver):
 
     def _placeWithLocator(self, source_coords, receiver_coords, sourceWeights=None):
         """Sources and receivers located by ``self.locator`` (point sources with Lagrange
-        weights; single process: a point outside the mesh is an error)."""
+        weights). A point outside the mesh is an error. On a distributed mesh, a point on an
+        interface is held by the lowest rank only; the others have element -1."""
         def locate(kind, coords):
             located = []
             for x, y, z in coords:
-                elem, xi = self.locator.locate(x, y, z)
-                if elem < 0:
+                located.append(self.locator.locate(x, y, z))
+            found = np.array([elem >= 0 for elem, _ in located], dtype=np.int32)
+            if self._mpi_active():
+                every = np.array(self.comm.allgather(found))          # (n_ranks, n_points)
+                mine = every.any(axis=0) & (every.argmax(axis=0) == self.comm.Get_rank())
+                located = [p if m else (-1, None) for p, m in zip(located, mine)]
+                found = every.any(axis=0)
+            for (x, y, z), ok in zip(coords, found):
+                if not ok:
                     raise ValueError(f"{kind} ({x}, {y}, {z}) is outside the mesh")
-                located.append((elem, xi))
             return located
 
         sources = locate("source", source_coords)
         receivers = locate("receiver", receiver_coords)
         if sourceWeights is None:
-            sourceWeights = np.array([self.locator.sourceWeights(xi) for _, xi in sources],
-                                     dtype=np.float32)
+            sourceWeights = [None if xi is None else self.locator.sourceWeights(xi) for _, xi in sources]
+        # A source held by another rank: element 0 with zero weights
+        n_pts = (self.order + 1) ** self.dim
+        sourceWeights = np.array([np.zeros(n_pts) if e < 0 else w for (e, _), w in zip(sources, sourceWeights)],
+                                 dtype=np.float32)
         self.receiverElementIndices = [e for e, _ in receivers]
-        self.receiverWeights = [self.locator.receiverWeights(xi) for _, xi in receivers]
-        self.updateSourceAndReceivers([e for e, _ in sources], [0] * len(receivers), sourceWeights)
+        self.receiverWeights = [None if xi is None else self.locator.receiverWeights(xi) for _, xi in receivers]
+        self.updateSourceAndReceivers([max(e, 0) for e, _ in sources], [-1 if e < 0 else 0 for e, _ in receivers],
+                                      sourceWeights)
 
     def applyInitialConditions(self):
         """Reset wavefield to zero (equivalent to applying zero initial conditions)."""

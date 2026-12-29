@@ -296,6 +296,11 @@ class GmshMesh:
             boundary
         dim : {2, 3}, optional
             Dimension of the mesh. Default: from the file (3 if it holds hexahedra)
+        comm : mpi4py communicator, optional
+            Distribute the mesh over the ranks: each one keeps the elements of its METIS part
+            (every rank reads the whole file). ``model`` is then the local mesh
+        element_rank : array of int, optional
+            Rank of each element of the file, instead of METIS
 
     Attributes
     ----------
@@ -304,10 +309,14 @@ class GmshMesh:
         top : float
             Mesh height of the depth z = 0 (highest node)
         lower, upper : np.ndarray
-            Bounding box of the mesh, (x, y, z), mesh coordinates
+            Bounding box of the whole mesh, (x, y, z), mesh coordinates
+        partition : pyfuntides MeshPartition or None
+            Local elements, nodes and shared nodes of a distributed mesh
+        element_rank : np.ndarray or None
+            Rank of each element of the whole distributed mesh
     """
 
-    def __init__(self, filename, order, materials, boundaries=None, dim=None):
+    def __init__(self, filename, order, materials, boundaries=None, dim=None, comm=None, element_rank=None):
         self.filename = Path(filename)
         self.order = int(order)
         if isinstance(materials, (str, os.PathLike)):
@@ -329,6 +338,12 @@ class GmshMesh:
                                {t: FTModel.GmshAcousticMaterial(vp, rho)
                                 for t, (vp, rho) in self.materials.items()},
                                self.boundaries)
+        self.comm = comm if comm is not None and comm.Get_size() > 1 else None
+        self.partition = self.element_rank = None
+        if self.comm is not None:
+            from .partition import partitionData
+            self.partition, self.element_rank = partitionData(self.data, self.comm, element_rank)
+            self.data = self.partition.data
         self.model = FTModel.ModelUnstruct_f32_i32(self.data)
         if self.dim == 3:
             self.model.build_face_connectivity()   # needed by the 3-D SEM solvers
@@ -336,6 +351,9 @@ class GmshMesh:
         pts = self._corners.reshape(-1, self.dim)
         self._lo_e, self._hi_e = self._corners.min(axis=1), self._corners.max(axis=1)
         lo, hi = pts.min(axis=0), pts.max(axis=0)
+        if self.comm is not None:                      # box of the whole mesh
+            boxes = np.array(self.comm.allgather((lo, hi)))
+            lo, hi = boxes[:, 0].min(axis=0), boxes[:, 1].max(axis=0)
         self.lower, self.upper = self._xyz(lo), self._xyz(hi)
         self.top = float(hi[-1])
         self._tol = 1e-6 * float(np.max(hi - lo))
@@ -391,7 +409,15 @@ class GmshMesh:
 
     def solver_kwargs(self):
         """Mesh keyword arguments of the makutu solvers (model, order, point location)."""
-        return dict(model=self.model, order=self.order, locator=self)
+        kwargs = dict(model=self.model, order=self.order, locator=self)
+        if self.comm is not None:
+            kwargs["comm"] = self.comm
+        return kwargs
+
+    @property
+    def shared_nodes(self):
+        """{neighbour rank: local index of the shared nodes}, None if the mesh is not distributed."""
+        return None if self.partition is None else self.partition.shared_nodes
 
     @property
     def n_elements(self):
@@ -417,7 +443,8 @@ class GmshMesh:
         surface; y ignored in 2-D) and its reference coordinates xi in [-1, 1]^dim
         (Newton inversion of the bilinear / trilinear map of the candidate elements).
 
-        Returns (element, xi), or (-1, None) when the point is outside the mesh.
+        Returns (element, xi), or (-1, None) when the point is outside the mesh (outside the
+        local part of a distributed mesh).
         """
         P = self.meshPoint(x, y, z)
         cand = np.where(np.all((self._lo_e - self._tol <= P) & (P <= self._hi_e + self._tol), axis=1))[0]
