@@ -11,6 +11,10 @@ Tailles : h = N v / (fmax ppw) dans chaque zone SEM ; triangles : 4 v / (fmax pp
 
     python apps/mortar/hybrid_disk_2d.py --out tests/figures/hybrid
 """
+# gmsh first: the conda-forge build (the only one for aarch64) needs a newer libstdc++ than the one
+# that numpy, kokkos and mpi4py load.
+import gmsh  # noqa: F401  isort: skip
+
 import argparse
 import json
 import time

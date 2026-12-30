@@ -8,6 +8,10 @@ Figure : maillage entier et zoom sur le contour du corps.
 
     python apps/mortar/mesh_cost_2d.py --model sigsbee2a --f0 4 --tmax 6 --tri-factor 1 --zoom 15000 21000 2500 6000
 """
+# gmsh first: the conda-forge build (the only one for aarch64) needs a newer libstdc++ than the one
+# that numpy, kokkos and mpi4py load.
+import gmsh  # noqa: F401  isort: skip
+
 import argparse
 import json
 import os

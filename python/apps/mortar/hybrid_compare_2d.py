@@ -8,6 +8,10 @@ divisées par ``--ref-refine``.
 
     python apps/mortar/hybrid_compare_2d.py --model seg2d --tmax 3 --out tests/figures/hybrid
 """
+# gmsh first: the conda-forge build (the only one for aarch64) needs a newer libstdc++ than the one
+# that numpy, kokkos and mpi4py load.
+import gmsh  # noqa: F401  isort: skip
+
 import argparse
 import json
 import os
