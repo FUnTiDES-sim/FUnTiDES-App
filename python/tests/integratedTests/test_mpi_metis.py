@@ -276,6 +276,85 @@ def test_elastic_on_a_partition(tmp_path, figure_path):
     assert max(max(e) for e in errors.values()) < 1e-4
 
 
+def test_local_time_step_on_a_partition(tmp_path, figure_path):
+    """Local time stepping (dt in the slow layer, dt / 2 in most of the fast one): the parts cut the fine region,
+    same traces with 1 to 7 ranks. dt is not stable on the whole mesh; dt / 2 everywhere gives the reference."""
+    if not hasattr(getattr(FTSolver, "SEMsolver2DLocalTimeStep_Q3_onelements", None), "compute_fine_correction"):
+        pytest.skip("FUnTiDES without local time stepping on a distributed mesh")
+    mesh, steps = tmp_path / "mesh.msh", tmp_path / "steps.npz"
+    generateQuadRectangle(mesh, 1000.0, 1000.0, 20.0, structured=False)
+    add_fast_layer(mesh, 2, 400.0)
+
+    def shot(n, mode="lts"):
+        out = tmp_path / f"{mode}{n}.npz"
+        run_mpi(n, "mpi_lts_shot.py", mesh, out, mode, steps)
+        return dict(np.load(out))
+
+    runs = {n: shot(n) for n in (1, 2, 4, 7)}
+    half, unstable = shot(4, "half"), shot(1, "global")
+    ref = runs[1]["traces"].astype(np.float64)
+    size = np.linalg.norm(ref)
+    assert np.isfinite(ref).all() and size > 0
+    with np.errstate(all="ignore"):
+        assert not np.abs(unstable["traces"]).max() < 100 * np.abs(ref).max()           # dt needs the local steps
+    k = min(len(ref), len(half["traces"]))
+    to_half = np.linalg.norm(ref[:k] - half["traces"][:k]) / size
+    where = "GPU" if runs[1]["on_gpu"] else "CPU"
+    print(f"[ METIS local time step, {where} ] {runs[1]['fine'].sum()} elements of {runs[1]['fine'].size} at dt / 2; "
+          f"relative difference with dt / 2 everywhere {to_half:.1e}")
+    errors = {}
+    for n in (2, 4, 7):
+        run = runs[n]
+        errors[n] = np.linalg.norm(run["traces"] - ref) / size
+        fine = np.bincount(run["rank"], run["fine"]).astype(int)
+        print(f"[ METIS local time step, {where} ] {n} ranks: relative difference {errors[n]:.1e}, "
+              f"messages through the {'GPU' if run['gpu_direct'] else 'host'}, elements per rank "
+              f"{np.bincount(run['rank']).tolist()}, at dt / 2 {fine.tolist()}, "
+              f"nodes fine because of a neighbour {run['extra'].tolist()}")
+        assert run["fine"].sum() == runs[1]["fine"].sum()
+        assert np.unique(run["rank"][run["fine"]]).size > 1 and run["extra"].sum() > 0  # the fine region is cut
+    if figure_path():
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(2, 3, figsize=(17, 10))
+        last = runs[7]
+        c, f = last["centres"], last["field"]
+        kwargs = dict(xlabel="x (m)", ylabel="hauteur (m)", aspect="equal")
+        ax[0, 0].scatter(c[:, 0], c[:, 1], c=last["rank"], cmap="tab10", vmin=0, vmax=9, s=14, marker="s")
+        ax[0, 0].set(title="METIS, 7 rangs", **kwargs)
+        for mask, color, name in ((~last["fine"], "0.8", "pas dt"), (last["fine"], "tab:red", "pas dt / 2")):
+            ax[0, 1].scatter(c[mask, 0], c[mask, 1], c=color, s=14, marker="s", label=name)
+        ax[0, 1].legend(loc="upper right")
+        ax[0, 1].set(title="pas de temps des éléments (couche rapide sous 400 m)", **kwargs)
+        peak = 0.5 * np.abs(f[:, 2]).max()
+        im = ax[0, 2].scatter(f[:, 0], f[:, 1], c=f[:, 2], s=3, cmap="seismic", vmin=-peak, vmax=peak)
+        ax[0, 2].set(title="pression à 0,7 s, 7 rangs", **kwargs)
+        fig.colorbar(im, ax=ax[0, 2], shrink=0.8)
+        time, scale = (np.arange(len(ref)) + 1) * float(runs[1]["dt"]), np.abs(ref).max(axis=0)
+        for a, other, name, title in ((ax[1, 0], last["traces"], "7 rangs", "pas de temps local, 1 et 7 rangs"),
+                                      (ax[1, 1], half["traces"], "dt / 2 partout", "pas de temps local et référence")):
+            for j in range(ref.shape[1]):
+                a.plot(time, ref[:, j] / scale[j] + 2 * j, "k", lw=2, label="1 rang" if j == 0 else None)
+                a.plot(time[:k], other[:k, j] / scale[j] + 2 * j, "r--", lw=1, label=name if j == 0 else None)
+            a.set(title=title, xlabel="t (s)", ylabel="récepteur (décalage 2)")
+            a.legend(loc="upper left")
+        for n in (2, 4, 7):
+            ax[1, 2].semilogy(time, np.abs(runs[n]["traces"] - ref).max(axis=1) / scale.max() + 1e-12,
+                              label=f"{n} rangs")
+        with np.errstate(all="ignore"):
+            grown = np.abs(unstable["traces"].astype(np.float64)).max(axis=1) / scale.max()
+        ax[1, 2].semilogy(time, np.where(grown < 1e3, grown, np.nan), "k:", label="amplitude avec dt partout (instable)")
+        ax[1, 2].set(title="écart max avec 1 rang / amplitude max", xlabel="t (s)", ylim=(1e-12, 1e3))
+        ax[1, 2].legend()
+        fig.tight_layout()
+        figure_path().parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(figure_path())
+        plt.close(fig)
+    assert max(errors.values()) < 1e-4
+    assert to_half < 2e-2
+
+
 def add_fast_layer(mesh, dim, height):
     """Physical tag 11 instead of 10 for the elements below ``height`` (MSH 2.2 ASCII file)."""
     lines = mesh.read_text().splitlines()
