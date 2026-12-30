@@ -50,6 +50,9 @@ def main(filename, order, scatter=None):
     assert [mesh.model.get_model_vp_on_element(int(i)) for i in e] == \
         [whole.model.get_model_vp_on_element(int(i)) for i in mesh.partition.elements]
     assert np.allclose(mesh.lower, whole.lower) and np.allclose(mesh.upper, whole.upper)
+    # Elements computed before the exchange: all those, and only those, that hold a shared node
+    shared = np.unique(np.concatenate(list(mesh.shared_nodes.values())))
+    assert np.array_equal(mesh.interface_elements, np.flatnonzero(np.isin(a, shared).any(axis=1)))
     # Same order of the shared nodes on both ranks
     requests = [comm.isend(here[nodes], dest=r) for r, nodes in mesh.shared_nodes.items()]
     for r, nodes in mesh.shared_nodes.items():

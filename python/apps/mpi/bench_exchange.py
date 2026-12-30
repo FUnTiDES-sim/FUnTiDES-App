@@ -34,6 +34,8 @@ import kokkos  # noqa: E402
 
 kokkos.initialize()
 
+import pyfuntides.solver as Solver  # noqa: E402
+
 from makutu.solvers import SharedNodeComm  # noqa: E402
 from makutu.tools.gpu import mpi_reads_gpu  # noqa: E402
 from makutu.tools.kokkosarrays import from_numpy, to_numpy  # noqa: E402
@@ -65,6 +67,20 @@ def check(paths):
         result = field if direct is None else to_numpy(field)
         if not np.array_equal(result, expected[mine]):
             raise AssertionError(f"rank {rank}, {name}: wrong sum of the shared nodes")
+        if direct is not None:
+            # Three components at the same time; the other nodes change between start and finish
+            views = [from_numpy(values * c) for c in (1, 2, -4)]
+            inside = np.setdiff1d(np.arange(mine.size), exchange.nodes).astype(np.int32)
+            exchange.start(views)
+            for view in views:
+                Solver.scatter_add_nodes(view, from_numpy(inside), from_numpy(np.ones(inside.size, np.float32)))
+            exchange.finish(views)
+            for c, view in zip((1, 2, -4), views):
+                total = expected[mine] * np.float32(c)
+                total[inside] = values[inside] * np.float32(c) + np.float32(1)
+                if not np.array_equal(to_numpy(view), total):
+                    raise AssertionError(f"rank {rank}, {name}: wrong sums in two parts, component x{c}")
+            del views
         del exchange, field
     if rank == 0:
         print(f"{size} ranks: same sums to the last bit ({', '.join(paths)})", flush=True)

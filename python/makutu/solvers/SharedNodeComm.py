@@ -22,6 +22,9 @@ class SharedNodeComm:
     MPI can read the device memory (``gpu_direct``), through host buffers otherwise; the result is
     the same to the last bit.
 
+    :meth:`start` and :meth:`finish` do the exchange in two parts, to compute in between what does not
+    change the shared nodes.
+
     Parameters
     ----------
     comm : mpi4py communicator
@@ -54,22 +57,20 @@ class SharedNodeComm:
         self.gpu_direct = False
         if not self.on_host:
             self.gpu_direct = mpi_reads_gpu(comm) if gpu_direct is None else bool(gpu_direct)
-        self._views = None
+        self._index = None          # device copies of send_nodes, nodes, offsets and sources
+        self._buffers = []          # see _device_buffers, one per field exchanged at the same time
+        self._pending = []          # MPI requests between start and finish
 
-    def _exchange(self, sent, received):
-        """Send ``sent[r]`` to each neighbour r and receive its values in ``received[r]`` (MPI buffers)."""
+    def _post(self, sent, received, tag=0):
+        """Start to send ``sent[r]`` to each neighbour r and to receive ``received[r]``: list of requests."""
         from mpi4py import MPI
-        requests = [self.comm.Irecv([received[r], MPI.FLOAT], source=r) for r in self.slices]
-        requests += [self.comm.Isend([sent[r], MPI.FLOAT], dest=r) for r in self.slices]
-        MPI.Request.Waitall(requests)
+        return ([self.comm.Irecv([received[r], MPI.FLOAT], source=r, tag=tag) for r in self.slices]
+                + [self.comm.Isend([sent[r], MPI.FLOAT], dest=r, tag=tag) for r in self.slices])
 
-    def _device_views(self):
-        """Index lists and message buffers in device memory, and the MPI buffers of the messages."""
+    def _device_buffers(self):
+        """Message buffers in device memory (sent, received), their host mirrors and the MPI buffers of the messages."""
         import pyfuntides.solver as Solver
         from mpi4py import MPI
-        if not hasattr(Solver, "sum_shared_nodes"):
-            raise RuntimeError("this FUnTiDES has no sum_shared_nodes: rebuild and install it")
-        index = [from_numpy(a) for a in (self.send_nodes, self.nodes.astype(np.int32), self.offsets, self.sources)]
         buffers = [funtides_array([self.send_nodes.size]) for _ in range(2)]         # sent, received
         if self.gpu_direct or self.on_host:
             mirrors = [None, None]
@@ -78,30 +79,60 @@ class SharedNodeComm:
         else:
             mirrors = [kokkos.create_mirror_view(b) for b in buffers]
             messages = [{r: np.asarray(m)[s] for r, s in self.slices.items()} for m in mirrors]
-        return index, buffers, mirrors, messages
+        return buffers, mirrors, messages
+
+    def start(self, fields):
+        """
+        Send the shared nodes of Kokkos views (one per component), without waiting for those of the neighbours.
+
+        The views can be changed until :meth:`finish`, except at the shared nodes.
+        """
+        if self.nodes.size == 0:
+            return
+        import pyfuntides.solver as Solver
+        if self._pending:
+            raise RuntimeError("SharedNodeComm.start called twice without finish")
+        if self._index is None:
+            if not hasattr(Solver, "sum_shared_nodes"):
+                raise RuntimeError("this FUnTiDES has no sum_shared_nodes: rebuild and install it")
+            self._index = [from_numpy(a) for a in (self.send_nodes, self.nodes.astype(np.int32), self.offsets,
+                                                   self.sources)]
+        while len(self._buffers) < len(fields):
+            self._buffers.append(self._device_buffers())
+        for tag, field in enumerate(fields):
+            (sent, _), mirrors, messages = self._buffers[tag]
+            Solver.gather_nodes(field, self._index[0], sent)      # ends with a fence: the buffer is ready for MPI
+            if mirrors[0] is not None:
+                kokkos.deep_copy(mirrors[0], sent)
+            self._pending += self._post(*messages, tag)
+
+    def finish(self, fields):
+        """Wait for the values of the neighbours and sum the shared nodes of the views given to :meth:`start`."""
+        if self.nodes.size == 0:
+            return
+        import pyfuntides.solver as Solver
+        from mpi4py import MPI
+        if len(self._pending) != 2 * len(self.slices) * len(fields):
+            raise RuntimeError("SharedNodeComm.finish: not the fields given to start")
+        MPI.Request.Waitall(self._pending)
+        self._pending = []
+        for field, ((_, received), mirrors, _) in zip(fields, self._buffers):
+            if mirrors[1] is not None:
+                kokkos.deep_copy(received, mirrors[1])
+            Solver.sum_shared_nodes(field, *self._index[1:], received)
 
     def sync_accumulate(self, field):
         """Sum the shared nodes of a 1-D float32 array or Kokkos view, in place."""
-        if self.nodes.size == 0:
-            return
-        if isinstance(field, np.ndarray):
+        if not isinstance(field, np.ndarray):
+            self.start([field])
+            self.finish([field])
+        elif self.nodes.size > 0:
+            from mpi4py import MPI
             sent, received = field[self.send_nodes].astype(np.float32), np.empty(self.send_nodes.size, np.float32)
-            self._exchange(*({r: b[s] for r, s in self.slices.items()} for b in (sent, received)))
+            MPI.Request.Waitall(self._post(*({r: b[s] for r, s in self.slices.items()} for b in (sent, received))))
             # np.add.at adds in the order of the list, as on the device
             parts = np.where(self.sources < 0, np.repeat(field[self.nodes], np.diff(self.offsets)),
                              received[self.sources])
             total = np.zeros(self.nodes.size, np.float32)
             np.add.at(total, np.repeat(np.arange(self.nodes.size), np.diff(self.offsets)), parts.astype(np.float32))
             field[self.nodes] = total
-            return
-        import pyfuntides.solver as Solver
-        if self._views is None:
-            self._views = self._device_views()
-        (send_nodes, nodes, offsets, sources), (sent, received), mirrors, messages = self._views
-        Solver.gather_nodes(field, send_nodes, sent)      # ends with a fence: the buffer is ready for MPI
-        if mirrors[0] is not None:
-            kokkos.deep_copy(mirrors[0], sent)
-        self._exchange(*messages)
-        if mirrors[1] is not None:
-            kokkos.deep_copy(received, mirrors[1])
-        Solver.sum_shared_nodes(field, nodes, offsets, sources, received)

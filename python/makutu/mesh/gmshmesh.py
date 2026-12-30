@@ -420,6 +420,11 @@ class GmshMesh:
         return None if self.partition is None else self.partition.shared_nodes
 
     @property
+    def interface_elements(self):
+        """Local elements holding a node shared with another rank (None without partition)."""
+        return None if self.partition is None else self.partition.interface_elements
+
+    @property
     def n_elements(self):
         return self.model.get_number_of_elements()
 

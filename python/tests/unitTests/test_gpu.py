@@ -1,6 +1,8 @@
 """makutu.tools.gpu: one GPU per MPI rank."""
 
-from makutu.tools.gpu import gpu_count, local_rank, select_gpu
+import pytest
+
+from makutu.tools.gpu import gpu_count, local_rank, overlap_exchange, select_gpu
 
 
 def test_local_rank_from_the_launchers():
@@ -25,3 +27,10 @@ def test_gpu_count(tmp_path):
         (tmp_path / name).mkdir()
     assert gpu_count(str(tmp_path)) == 2
     assert gpu_count(str(tmp_path / "missing")) == 1
+
+
+def test_choice_of_the_overlap():
+    assert overlap_exchange({"MAKUTU_OVERLAP": "1"}) is True
+    assert overlap_exchange({"MAKUTU_OVERLAP": "0"}) is False
+    with pytest.raises(ValueError):
+        overlap_exchange({"MAKUTU_OVERLAP": "on"})

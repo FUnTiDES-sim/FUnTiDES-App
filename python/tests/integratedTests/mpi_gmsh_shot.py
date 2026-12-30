@@ -36,6 +36,7 @@ def points(dim):
 
 def main(filename, output, sponge=0.0):
     comm = MPI.COMM_WORLD
+    on_gpu = kokkos.DefaultMemorySpace != kokkos.HostSpace
     mesh = GmshMesh(filename, 2, {10: (1500.0, 1000.0), 11: (2500.0, 1000.0)}, comm=comm)
     source, receivers = points(mesh.dim)
     if mesh.partition is not None:
@@ -48,6 +49,9 @@ def main(filename, output, sponge=0.0):
                             sponge_size=[float(sponge)] * 3, surface_sponge=True, taper_delta=1e-3,
                             **mesh.solver_kwargs())
     solver.initialize()
+    # MAKUTU_OVERLAP=0: whole step before the exchange
+    overlap = mesh.partition is not None and os.environ.get("MAKUTU_OVERLAP", "1") == "1" and on_gpu
+    assert (solver._overlap is not None) == overlap
     solver.updateSourceAndReceiversFromCoords([source], receivers)
     solver.evaluateSource()
     for t in range(solver.n_time_steps):
@@ -63,6 +67,7 @@ def main(filename, output, sponge=0.0):
             there, values = comm.recv(source=r)
             assert np.abs(there - xyz[n]).max() < 1e-2 and np.array_equal(values, current[n])
         MPI.Request.waitall(requests)
+    interface = comm.gather(0 if mesh.partition is None else mesh.interface_elements.size, root=0)
     traces = solver.getPressureAtReceivers()
     held = comm.gather(int(sum(e >= 0 for e in solver.receiverElementIndices)), root=0)
     neighbours = comm.gather(sorted(mesh.shared_nodes or {}), root=0)
@@ -71,7 +76,7 @@ def main(filename, output, sponge=0.0):
         assert sum(held) == len(receivers)              # each receiver on one rank only
         np.savez(output, traces=traces, centres=np.concatenate(centres),
                  rank=np.repeat(np.arange(len(centres)), [len(c) for c in centres]),
-                 max_neighbours=max(map(len, neighbours)), receivers=receivers,
+                 max_neighbours=max(map(len, neighbours)), receivers=receivers, interface=interface,
                  field=np.concatenate(field))
     try:
         solver.updateSourceAndReceiversFromCoords([source], [[5000.0, 0.0, 10.0]])

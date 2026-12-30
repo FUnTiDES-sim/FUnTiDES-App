@@ -48,18 +48,18 @@ def vertices(mesh, dim):
     return xyz
 
 
-def run_mpi(nranks, script, *args):
+def run_mpi(nranks, script, *args, **variables):
     # -m mpi4py: an exception on one rank stops the others instead of leaving them waiting
     cmd = ["mpirun", "-np", str(nranks), "--oversubscribe", sys.executable, "-m", "mpi4py",
            os.path.join(os.path.dirname(__file__), script), *map(str, args)]
     # Kokkos takes every core on each rank by default: share them
-    env = dict(os.environ, OMP_NUM_THREADS=str(max(1, os.cpu_count() // (2 * nranks))), OMP_PROC_BIND="false")
+    env = dict(os.environ, OMP_NUM_THREADS=str(max(1, os.cpu_count() // (2 * nranks))), OMP_PROC_BIND="false", **variables)
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
     assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-4000:]
 
 
-def run_shot(nranks, mesh, output, *args):
-    run_mpi(nranks, "mpi_gmsh_shot.py", mesh, output, *args)
+def run_shot(nranks, mesh, output, *args, **variables):
+    run_mpi(nranks, "mpi_gmsh_shot.py", mesh, output, *args, **variables)
     return dict(np.load(output))
 
 
@@ -156,6 +156,50 @@ def test_partition_matches_single_process(tmp_path, dim, figure_path):
         plt.close(fig)
     # Same discretization, only the order of the float32 sums differs
     assert max(errors.values()) < 1e-4
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_computing_during_the_exchange(tmp_path, dim, figure_path):
+    """Same shot when the elements away from the interfaces are computed during the exchange."""
+    mesh = tmp_path / "mesh.msh"
+    if dim == 2:
+        generateQuadRectangle(mesh, 1000.0, 1000.0, 20.0, structured=False)
+    else:
+        generateHexBox(mesh, (1000.0,) * 3, 20, structured=False)
+    runs = {}
+    for overlap in "01":
+        out = tmp_path / f"overlap{overlap}.npz"
+        np.save(str(out) + ".nodes.npy", vertices(mesh, dim))
+        runs[overlap] = run_shot(4, mesh, out, 250.0, MAKUTU_OVERLAP=overlap)
+    ref, traces = (runs[o]["traces"].astype(np.float64) for o in "01")
+    error = np.linalg.norm(traces - ref) / np.linalg.norm(ref)
+    count = np.bincount(runs["1"]["rank"])
+    interface = runs["1"]["interface"]
+    print(f"[ METIS overlap {dim}-D ] 4 ranks: relative difference {error:.1e}, "
+          f"elements computed before the exchange {interface.tolist()} of {count.tolist()}")
+    if figure_path():
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(1, 3, figsize=(17, 5))
+        time, scale = np.arange(len(ref)) * 5e-4, np.abs(ref).max()
+        for j in range(5):
+            ax[0].plot(time, ref[:, j] / scale + j, "k", lw=2, label="échange après le calcul" if j == 0 else None)
+            ax[0].plot(time, traces[:, j] / scale + j, "r--", lw=1, label="intérieur pendant l'échange" if j == 0 else None)
+        ax[0].set(title="pression, 5 récepteurs, 4 rangs", xlabel="t (s)", ylim=(-0.8, 6.2))
+        ax[0].legend()
+        ax[1].semilogy(time, np.abs(traces - ref).max(axis=1) / scale + 1e-12)
+        ax[1].set(title=f"écart max / amplitude max (L2 : {error:.1e})", xlabel="t (s)")
+        ax[2].bar(range(4), interface, label="avant l'échange (bord)")
+        ax[2].bar(range(4), count - interface, bottom=interface, label="pendant l'échange (intérieur)")
+        ax[2].set(title="éléments par rang", xlabel="rang", xticks=range(4), ylim=(0, 1.25 * count.max()))
+        ax[2].legend()
+        fig.tight_layout()
+        figure_path().parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(figure_path())
+        plt.close(fig)
+    assert np.all((interface > 0) & (interface < count))
+    assert error < 1e-4
 
 
 def add_fast_layer(mesh, dim, height):

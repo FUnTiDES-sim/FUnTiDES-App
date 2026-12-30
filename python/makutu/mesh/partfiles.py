@@ -38,6 +38,7 @@ class Part:
     elements: np.ndarray        #: index in the file of the local elements
     shared_nodes: dict          #: {neighbour rank: local index of the shared nodes}, same order on both ranks
     element_rank: np.ndarray    #: rank of each element of the whole mesh
+    interface_elements: np.ndarray   #: local elements holding a shared node, increasing
 
 
 def partitionDirectory(filename, nparts):
@@ -311,10 +312,16 @@ def readPart(comm, filename, order, materials, boundaries, directory=None, eleme
         data = reader(str(path), order, materials, {**flags, interface: FTModel.BoundaryFlag.InteriorNode})
         with np.load(path.with_suffix(".npz")) as f:
             part = dict(f)
-        return info["dim"], flags, data, part, *interfaceNodes(part, FTModel.node_index(data), order, info["dim"])
+        connectivity = FTModel.node_index(data)
+        return info["dim"], flags, data, part, *interfaceNodes(part, connectivity, order, info["dim"]), connectivity
 
-    dim, boundary_flags, data, part, nodes, keys = _together(comm, local)
+    dim, boundary_flags, data, part, nodes, keys, connectivity = _together(comm, local)
     shared = sharedNodes(comm, nodes, keys)
+    is_shared = np.zeros(connectivity.max() + 1, bool)
+    for n in shared.values():
+        is_shared[n] = True
+    interface_elements = np.flatnonzero(is_shared[connectivity].any(axis=1))
+    del connectivity
     # A part may touch a boundary of the domain by an edge or a vertex only, without any face on it: the flag
     # of a shared node is the strongest one of its copies (interior < damping < free surface)
     flags = FTModel.boundary_flags(data)
@@ -324,7 +331,8 @@ def readPart(comm, filename, order, materials, boundaries, directory=None, eleme
     changed = np.flatnonzero(merged != flags)
     FTModel.set_boundary_flags(data, changed, merged[changed])
     element_rank = np.load(directory / "element_rank.npy", mmap_mode="r")
-    return dim, boundary_flags, data, Part(rank, size, part["elements"], shared, element_rank)
+    return dim, boundary_flags, data, Part(rank, size, part["elements"], shared, element_rank,
+                                            interface_elements)
 
 
 def _together(comm, action):

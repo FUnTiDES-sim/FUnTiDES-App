@@ -53,6 +53,28 @@ def select_gpu(environ=None, ngpus=None):
     return device
 
 
+def _switch(name, environ):
+    """Value of an environment variable set to 0 or 1; None if it is not set."""
+    choice = environ.get(name, "")
+    if choice not in ("", "0", "1"):
+        raise ValueError(f"{name} must be 0 or 1, not {choice!r}")
+    return choice == "1" if choice else None
+
+
+def overlap_exchange(environ=None):
+    """
+    True if the elements inside a part of the mesh are computed while the ranks exchange their shared nodes.
+
+    ``MAKUTU_OVERLAP=1`` or ``0`` decides. Default: on a GPU only; on a CPU build the cores compute or
+    exchange, not both.
+    """
+    choice = _switch("MAKUTU_OVERLAP", os.environ if environ is None else environ)
+    if choice is None:
+        import kokkos
+        choice = kokkos.DefaultMemorySpace != kokkos.HostSpace
+    return choice
+
+
 def mpi_reads_gpu(comm=None, environ=None):
     """
     True if MPI accepts device memory (CUDA-aware), on every rank of ``comm``.
@@ -62,14 +84,10 @@ def mpi_reads_gpu(comm=None, environ=None):
     messages then go through the host, which always works.
     """
     environ = os.environ if environ is None else environ
-    choice = environ.get("MAKUTU_GPU_DIRECT", "")
-    if choice not in ("", "0", "1"):
-        raise ValueError(f"MAKUTU_GPU_DIRECT must be 0 or 1, not {choice!r}")
-    if choice:
-        answer = choice == "1"
-    elif environ.get("MPICH_GPU_SUPPORT_ENABLED"):
+    answer = _switch("MAKUTU_GPU_DIRECT", environ)
+    if answer is None and environ.get("MPICH_GPU_SUPPORT_ENABLED"):
         answer = environ["MPICH_GPU_SUPPORT_ENABLED"] == "1"
-    else:
+    if answer is None:
         import ctypes
         from mpi4py import MPI
         try:

@@ -6,7 +6,8 @@ import pyfuntides.solver as FTSolver
 from .Solver import Solver
 from .BoundaryComm import BoundaryComm
 from .SharedNodeComm import SharedNodeComm
-from ..tools.kokkosarrays import copy_to_device, funtides_array, to_numpy
+from ..tools.gpu import overlap_exchange
+from ..tools.kokkosarrays import copy_to_device, from_numpy, funtides_array, to_numpy
 
 # ---------------------------------------------------------------------------
 # GLL Lagrange interpolation helpers
@@ -187,6 +188,7 @@ class WaveSolver(Solver):
         self.locator = locator
 
         self.boundary_comm = None  # set in initialize() when comm is active
+        self._overlap = None       # (interface, other) elements computed before / during the exchange
 
         self.dt = dt
         self.minTime = minTime
@@ -276,12 +278,29 @@ class WaveSolver(Solver):
             self.boundary_comm = BoundaryComm(self.comm, nx, ny, nz)
 
         super().initialize()
+        self._prepareOverlap()
 
         self._allocateWavefield()
 
         if self.sourceElementIndices is not None:
             self._allocateRHS()
             self._createSolverData()
+
+    def _prepareOverlap(self):
+        """
+        Element lists of a step computed in two parts (see :meth:`execute`): the elements holding a shared
+        node, and the others, computed during the exchange. None if the step is computed at once: no
+        partitioned mesh, solver without ``compute_forces_begin``, or ``MAKUTU_OVERLAP=0``.
+        """
+        self._overlap = None
+        interface = getattr(self.locator, "interface_elements", None)
+        if not isinstance(self.boundary_comm, SharedNodeComm) or interface is None or not overlap_exchange():
+            return
+        if not (hasattr(self.solver, "has_split_forces") and self.solver.has_split_forces()):
+            return
+        first = np.zeros(self.model.get_number_of_elements(), bool)
+        first[interface] = True
+        self._overlap = tuple(from_numpy(np.flatnonzero(e).astype(np.int32)) for e in (first, ~first))
 
     def _spongeBox(self):
         if getattr(self.locator, "lower", None) is not None:       # GmshMesh: box of the whole mesh
@@ -842,6 +861,9 @@ class WaveSolver(Solver):
         2. MPI boundary sync   — accumulate shared boundary nodes across ranks
         3. ``update_solution_forward`` — apply mass⁻¹ × assembled forces
 
+        On a mesh partitioned by METIS, on a GPU, the elements holding a shared node are computed
+        first, and the others during the exchange (:meth:`_prepareOverlap`).
+
         Parameters
         ----------
             time_sample : int
@@ -849,10 +871,17 @@ class WaveSolver(Solver):
         """
         if self.boundary_comm is not None:
             # Split time step for domain decomposition
-            self.solver.compute_forces(self.dt, time_sample, self.data)
-            for c in range(self._numComponents()):
-                force_vec = self.solver.get_force_vector(c)
-                self.boundary_comm.sync_accumulate(force_vec)
+            forces = [self.solver.get_force_vector(c) for c in range(self._numComponents())]
+            if self._overlap is not None:
+                interface, others = self._overlap
+                self.solver.compute_forces_begin(self.dt, time_sample, self.data, interface)
+                self.boundary_comm.start(forces)
+                self.solver.compute_forces_end(self.data, others)      # runs on the GPU meanwhile
+                self.boundary_comm.finish(forces)
+            else:
+                self.solver.compute_forces(self.dt, time_sample, self.data)
+                for force in forces:
+                    self.boundary_comm.sync_accumulate(force)
             self.solver.update_solution_forward(self.dt, self.data)
         else:
             self.solver.compute_one_step(self.dt, time_sample, self.data)
