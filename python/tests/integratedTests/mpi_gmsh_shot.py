@@ -73,6 +73,10 @@ def main(filename, output, sponge=0.0, physics="acoustic"):
             there, values = comm.recv(source=r)
             assert np.abs(there - xyz[n]).max() < 1e-2 and np.array_equal(values, current[n])
         MPI.Request.waitall(requests)
+    # Exchange of the shared nodes: from GPU to GPU or through the host, size of each message
+    exchange = solver.boundary_comm
+    gpu_direct = comm.gather(bool(getattr(exchange, "gpu_direct", False)), root=0)
+    message_bytes = comm.gather([4 * (s.stop - s.start) for s in getattr(exchange, "slices", {}).values()], root=0)
     interface = comm.gather(0 if mesh.partition is None else mesh.interface_elements.size, root=0)
     # Elastic: ux, uy and uz one after the other
     traces = np.hstack(solver.getAllDisplacementAtReceivers()) if elastic else solver.getPressureAtReceivers()
@@ -84,6 +88,7 @@ def main(filename, output, sponge=0.0, physics="acoustic"):
         np.savez(output, traces=traces, centres=np.concatenate(centres),
                  rank=np.repeat(np.arange(len(centres)), [len(c) for c in centres]),
                  max_neighbours=max(map(len, neighbours)), receivers=receivers, interface=interface, on_gpu=on_gpu,
+                 gpu_direct=gpu_direct, message_bytes=np.concatenate(message_bytes),
                  field=np.concatenate(field))
     try:
         solver.updateSourceAndReceiversFromCoords([source], [[5000.0, 0.0, 10.0]])

@@ -204,30 +204,42 @@ def test_computing_during_the_exchange(tmp_path, dim, figure_path):
 
 def test_elastic_on_a_partition(tmp_path, figure_path):
     """Elastic shot (two media, sponge layers, free surface): same displacements with 1 to 7 ranks, and
-    with or without computation during the exchange of the three components."""
+    with or without computation during the exchange of the three components. With a CUDA-aware MPI (HPC-X),
+    the messages go from GPU to GPU; the same shot is then done through the host too."""
     mesh = tmp_path / "mesh.msh"
     generateHexBox(mesh, (1000.0,) * 3, 20, structured=False)
     add_fast_layer(mesh, 3, 400.0)
     runs = {}
-    for n, overlap in ((1, "1"), (2, "1"), (4, "0"), (4, "1"), (7, "1")):
-        out = tmp_path / f"np{n}_{overlap}.npz"
+
+    def shot(n, overlap, **variables):
+        out = tmp_path / f"np{n}_{overlap}{len(variables)}.npz"
         np.save(str(out) + ".nodes.npy", vertices(mesh, 3))
-        runs[n, overlap] = run_shot(n, mesh, out, 250.0, "elastic", MAKUTU_OVERLAP=overlap)
+        return run_shot(n, mesh, out, 250.0, "elastic", MAKUTU_OVERLAP=overlap, **variables)
+
+    for n, overlap in ((1, "1"), (2, "1"), (4, "0"), (4, "1"), (7, "1")):
+        run = shot(n, overlap)
+        direct = bool(run["gpu_direct"].all())
+        runs[n, overlap, "GPU" if direct else "host"] = run
+        if direct and overlap == "1":
+            runs[n, overlap, "host"] = shot(n, overlap, MAKUTU_GPU_DIRECT="0")
+            assert not runs[n, overlap, "host"]["gpu_direct"].any()
+    single = next(iter(runs))
     split = lambda run: np.split(run["traces"].astype(np.float64), 3, axis=1)          # noqa: E731
-    ref = split(runs[1, "1"])
+    ref = split(runs[single])
     assert all(np.isfinite(u).all() and np.abs(u).max() > 0 for u in ref)
     errors = {k: [np.linalg.norm(u - r) / np.linalg.norm(r) for u, r in zip(split(run), ref)]
-              for k, run in runs.items() if k != (1, "1")}
-    where = "GPU" if runs[1, "1"]["on_gpu"] else "CPU"
-    for (n, overlap), e in errors.items():
-        print(f"[ METIS elastic 3-D, {where} ] {n} ranks, during the exchange: {'yes' if overlap == '1' else 'no'}: "
+              for k, run in runs.items() if k != single}
+    where = "GPU" if runs[single]["on_gpu"] else "CPU"
+    for (n, overlap, path), e in errors.items():
+        print(f"[ METIS elastic 3-D, {where} ] {n} ranks, during the exchange: {'yes' if overlap == '1' else 'no'}, "
+              f"messages through the {path} (up to {runs[n, overlap, path]['message_bytes'].max() / 1e3:.1f} kB): "
               f"relative difference ux {e[0]:.1e}, uy {e[1]:.1e}, uz {e[2]:.1e}")
     if figure_path():
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         fig, ax = plt.subplots(2, 3, figsize=(17, 9.5))
-        last = runs[7, "1"]
+        last = next(run for k, run in runs.items() if k[0] == 7)
         c = last["centres"]
         cut = np.abs(c[:, 1] - 500.0) < 30.0
         ax[0, 0].scatter(c[cut, 0], c[cut, 2], c=last["rank"][cut], cmap="tab10", vmin=0, vmax=9, s=40, marker="s")
@@ -250,10 +262,11 @@ def test_elastic_on_a_partition(tmp_path, figure_path):
             a.set(title=f"{name}, 6 récepteurs", xlabel="t (s)", ylim=(-1.2, 7.6))
             a.legend(loc="upper left", ncol=2)
         peak = max(np.abs(r).max() for r in ref)
-        for (n, overlap), run in runs.items():
-            if (n, overlap) != (1, "1"):
+        for (n, overlap, path), run in runs.items():
+            if n > 1:
                 d = np.max([np.abs(u - r).max(axis=1) for u, r in zip(split(run), ref)], axis=0) / peak
-                ax[1, 2].semilogy(time, d + 1e-12, label=f"{n} rangs" + ("" if overlap == "1" else ", échange après"))
+                ax[1, 2].semilogy(time, d + 1e-12, label=f"{n} rangs, par le {'GPU' if path == 'GPU' else 'CPU'}"
+                                  + ("" if overlap == "1" else ", échange après"))
         ax[1, 2].set(title="écart max avec 1 rang / amplitude max", xlabel="t (s)")
         ax[1, 2].legend()
         fig.tight_layout()
