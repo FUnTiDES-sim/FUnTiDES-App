@@ -369,7 +369,7 @@ def test_local_time_step_with_balanced_parts(tmp_path, figure_path):
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         fig, ax = plt.subplots(2, 3, figsize=(17, 10))
-        time, scale = (np.arange(len(ref)) + 1) * float(single["dt"]), np.abs(ref).max(axis=0)
+        time, scale = np.arange(len(ref)) * float(single["dt"]), np.abs(ref).max(axis=0)
         for a, mode, title in ((ax[0], "lts", "sans poids"), (ax[1], "weighted", "avec poids")):
             run, (elements, fine, _) = runs[7, mode], counts[7, mode]
             c, on = run["centres"], run["fine"]
@@ -411,6 +411,8 @@ def test_local_time_step_on_a_partition(tmp_path, figure_path):
     ref = runs[1]["traces"].astype(np.float64)
     size = np.linalg.norm(ref)
     assert np.isfinite(ref).all() and size > 0
+    limits = [float(runs[n]["limit"]) for n in (1, 2, 4, 7)]                  # stability limit / dt
+    assert min(limits) > 1 and max(limits) - min(limits) < 1e-3
     with np.errstate(all="ignore"):
         assert not np.abs(unstable["traces"]).max() < 100 * np.abs(ref).max()           # dt needs the local steps
     k = min(len(ref), len(half["traces"]))
@@ -447,7 +449,7 @@ def test_local_time_step_on_a_partition(tmp_path, figure_path):
         im = ax[0, 2].scatter(f[:, 0], f[:, 1], c=f[:, 2], s=3, cmap="seismic", vmin=-peak, vmax=peak)
         ax[0, 2].set(title="pression à 0,7 s, 7 rangs", **kwargs)
         fig.colorbar(im, ax=ax[0, 2], shrink=0.8)
-        time, scale = (np.arange(len(ref)) + 1) * float(runs[1]["dt"]), np.abs(ref).max(axis=0)
+        time, scale = np.arange(len(ref)) * float(runs[1]["dt"]), np.abs(ref).max(axis=0)
         for a, other, name, title in ((ax[1, 0], last["traces"], "7 rangs", "pas de temps local, 1 et 7 rangs"),
                                       (ax[1, 1], half["traces"], "dt / 2 partout", "pas de temps local et référence")):
             for j in range(ref.shape[1]):

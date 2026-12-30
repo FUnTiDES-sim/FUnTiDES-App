@@ -109,15 +109,7 @@ class Solver:
             kokkos.initialize()
         _kokkos_initialized = True
 
-        self.solver = FTSolver.create_solver(
-            FTSolver.MethodType.SEM,
-            self.implem_type,
-            self.mesh_type,
-            self.model_location,
-            self.physic_type,
-            self.order,
-            dim=self.dim,
-        )
+        self.solver = self._createSolver()
         self._setSpongeDomain()
         self.solver.compute_fe_init(
             self.model, self.sponge_size, self.surface_sponge, self.taper_delta
@@ -130,6 +122,18 @@ class Solver:
             self._sync_mass_matrix()
 
         self.alreadyInitialized = True
+
+    def _createSolver(self):
+        """FUnTiDES solver of this class."""
+        return FTSolver.create_solver(
+            FTSolver.MethodType.SEM,
+            self.implem_type,
+            self.mesh_type,
+            self.model_location,
+            self.physic_type,
+            self.order,
+            dim=self.dim,
+        )
 
     def reinitSolver(self):
         """Recompute mass/stiffness matrices from the current model state."""

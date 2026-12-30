@@ -106,13 +106,13 @@ class WaveSolver(Solver):
         receiverNodeIndices : np.ndarray of int64
             Global node index for each receiver [n_receivers]
         sourceValue : np.ndarray
-            Source waveform [n_time_steps, 1]
+            Source waveform [n_time_steps * sourceSamplesPerStep, 1], sampled at dtSource
         kk_model_vp : kokkos array, optional
             Kokkos array backing the Vp model (for updateVelocityModel)
         kk_model_rho : kokkos array, optional
             Kokkos array backing the density model (for updateDensityModel)
         kk_RHSTerm : kokkos array
-            Source signal [n_rhs, n_time_steps]
+            Source signal [n_rhs, n_time_steps * sourceSamplesPerStep]
         kk_RHSElement : kokkos array
             Source element indices [n_rhs]
         kk_RHSWeights : kokkos array
@@ -219,9 +219,17 @@ class WaveSolver(Solver):
         self.kk_RHSWeights = None
         self.data = None
 
+    # Source samples per time step (2 for the local time stepping, which needs the source at dt / 2)
+    sourceSamplesPerStep = 1
+
     # ------------------------------------------------------------------
     # Properties
     # ------------------------------------------------------------------
+
+    @property
+    def dtSource(self):
+        """Sampling of the source waveform (``sourceValue``) [s]."""
+        return self.dt / self.sourceSamplesPerStep
 
     @property
     def n_time_steps(self):
@@ -318,9 +326,9 @@ class WaveSolver(Solver):
         """Allocate kk_RHSTerm, kk_RHSElement, kk_RHSWeights from current state."""
         n_rhs = len(self.sourceElementIndices)
         n_pts = self.model.get_number_of_points_per_element()
-        n_steps = self.n_time_steps
+        n_samples = self.n_time_steps * self.sourceSamplesPerStep
 
-        self.kk_RHSTerm = funtides_array([n_rhs, n_steps])
+        self.kk_RHSTerm = funtides_array([n_rhs, n_samples])
         self.kk_RHSElement = funtides_array([n_rhs], dtype=kokkos.int32)
         self.kk_RHSWeights = funtides_array([n_rhs, n_pts])
 
@@ -334,8 +342,8 @@ class WaveSolver(Solver):
 
         # Populate source signal if already evaluated
         if self.sourceValue is not None:
-            RHSTerm = np.zeros((n_rhs, n_steps), dtype=np.float32)
-            n_copy = min(n_steps, self.sourceValue.shape[0])
+            RHSTerm = np.zeros((n_rhs, n_samples), dtype=np.float32)
+            n_copy = min(n_samples, self.sourceValue.shape[0])
             for i in range(n_rhs):
                 RHSTerm[i, :n_copy] = self.sourceValue[:n_copy, 0].astype(np.float32)
             copy_to_device(self.kk_RHSTerm, RHSTerm)
@@ -387,7 +395,7 @@ class WaveSolver(Solver):
         delay = 1.0 / f0
         alpha = -(f0 * np.pi) ** 2
 
-        nsamples = self.n_time_steps
+        nsamples = self.n_time_steps * self.sourceSamplesPerStep
         sourceValue = np.zeros((nsamples, 1))
 
         order = int(self.sourceType[-1])
@@ -418,7 +426,7 @@ class WaveSolver(Solver):
                 elif order == 4:
                     sourceValue[nt, 0] = sgn * (12 * alpha ** 2 + 48 * alpha ** 3 * time_d ** 2 + 16 * alpha ** 4 * time_d ** 4) * gaussian
 
-            time += self.dt
+            time += self.dtSource
 
         self.updateSourceValue(sourceValue)
 
@@ -429,10 +437,10 @@ class WaveSolver(Solver):
         Parameters
         ----------
             value : np.ndarray, shape (n_samples, 1)
-                Source waveform values at each time step
+                Source waveform, sampled at :attr:`dtSource` (the time step)
         """
         self.sourceValue = value
-        self.maxTimeSim = (value.shape[0] - 1) * self.dt + self.minTime
+        self.maxTimeSim = (value.shape[0] // self.sourceSamplesPerStep - 1) * self.dt + self.minTime
 
         if self.kk_RHSTerm is not None:
             RHSTerm = to_numpy(self.kk_RHSTerm)
@@ -478,7 +486,7 @@ class WaveSolver(Solver):
         if str(fmax) == "all":
             return
         from ..tools.filter import frequencyFilter
-        self.updateSourceValue(frequencyFilter(self.sourceValue, float(fmax), self.dt))
+        self.updateSourceValue(frequencyFilter(self.sourceValue, float(fmax), self.dtSource))
 
     # ------------------------------------------------------------------
     # Model update

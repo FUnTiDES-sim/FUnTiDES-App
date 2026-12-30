@@ -13,7 +13,8 @@ Working and tested
   frequency, 2-D and 3-D, with 2:1 doubling layers (:mod:`makutu.mesh.seismesh`).
 - Acquisitions: coordinates, SEG-Y headers, decision files, regular grids; DAS geometry.
 - Acoustic modelling, 2-D and 3-D, on one or several MPI ranks (domain decomposition or
-  shots dealt out to the ranks); elastic modelling in 3-D.
+  shots dealt out to the ranks); elastic modelling in 3-D; 2-D acoustic modelling with local
+  time stepping (dt and dt / 2, :class:`~makutu.solvers.LocalTimeStepSolver`).
 - Acoustic gradient by the adjoint-state method (finite differences, Taylor test,
   reciprocity, MPI); illumination.
 - FWI: cost and gradient over the shots, multi-scale filtering, optimisers (heuristic and

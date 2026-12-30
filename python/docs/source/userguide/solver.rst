@@ -14,6 +14,9 @@ FUnTiDES step per call.
 +-----------------+---------------------------------------------+-----------------------------------+
 | ElasticSolver   | SEM elastic, 3-D                            | modelling only (no gradient)      |
 +-----------------+---------------------------------------------+-----------------------------------+
+| LocalTime-      | SEM acoustic, 2-D, steps dt and dt / 2      | modelling only; MPI on a Gmsh     |
+| StepSolver      | (SEMsolver2DLocalTimeStep)                  | mesh; no sponge, no gradient      |
++-----------------+---------------------------------------------+-----------------------------------+
 
 Construction
 ============
@@ -46,6 +49,40 @@ One shot
 
 :meth:`AcousticSolver.updateVelocityModel` changes the model (flat per element, seismic
 order) and rebuilds the mass and damping matrices.
+
+Local time stepping (2-D)
+=========================
+
+:class:`makutu.solvers.LocalTimeStepSolver` advances the mesh by dt, and by dt / 2 only the
+elements that need it (small elements or large velocities). It has the methods of
+:class:`AcousticSolver`; :func:`makutu.solvers.suggestLocalTimeStep` gives dt, 1.5 times the
+stability limit of a uniform step, and :code:`cfl`, which selects the elements at dt / 2:
+
+.. code-block:: python
+
+    from makutu.mesh import GmshMesh
+    from makutu.solvers import LocalTimeStepSolver, suggestLocalTimeStep
+
+    mesh = GmshMesh("mesh.msh", order, materials)
+    dt, cfl = suggestLocalTimeStep(mesh)
+    solver = LocalTimeStepSolver(dt=dt, cfl=cfl, maxTime=3.0, sourceType="ricker2", sourceFreq=8.0,
+                                 **mesh.solver_kwargs())
+    solver.initialize()
+    len(solver.plan["fine_elements"])        # elements at dt / 2
+    solver.timeStepLimit() > dt              # stability of the chosen steps
+
+The source is sampled at dt / 2 (:code:`solver.dtSource`): a waveform given to
+:code:`updateSourceValue` needs two samples per step. The receivers are recorded at the steps dt.
+The elements at dt have the time dispersion of the step dt. Two time steps only, orders 1 to 4,
+no sponge, no mortar blocks, no gradient.
+
+With MPI, on a mesh partitioned by METIS, the partition can balance the elements at dt / 2 too:
+
+.. code-block:: python
+
+    dt, cfl = suggestLocalTimeStep(GmshMesh("mesh.msh", order, materials, comm=comm))
+    mesh = GmshMesh("mesh.msh", order, materials, comm=comm,
+                    weights=LocalTimeStepWeights(order, materials, dt, cfl))      # makutu.mesh
 
 Absorbing boundaries
 ====================

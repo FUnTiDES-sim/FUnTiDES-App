@@ -115,7 +115,7 @@ def applySourceCorrection(solver, correction):
     freqs, c = correction
     src = np.asarray(solver.sourceValue, dtype=float)[:, 0]
     n = 2 * len(src)
-    f = np.fft.rfftfreq(n, solver.dt)
+    f = np.fft.rfftfreq(n, getattr(solver, "dtSource", solver.dt))
     cc = np.interp(f, freqs, c.real, right=0.0) + 1j * np.interp(f, freqs, c.imag, right=0.0)
     filtered = np.fft.irfft(np.fft.rfft(src, n) * cc, n)[:len(src)]
     solver.updateSourceValue(filtered[:, None])

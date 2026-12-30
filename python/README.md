@@ -124,6 +124,11 @@ solver = AcousticSolver(implem_type=FTSolver.ImplemType.MAKUTU, mesh_type=FTSolv
 
 See `modeling/marmousi_2d` in the FUnTiDES-examples repository (README: data preparation, mesh choice, modelling).
 
+**Local time stepping (2-D).** `makutu.solvers.LocalTimeStepSolver` advances by dt / 2 the elements that
+need it and by dt the others; `suggestLocalTimeStep(mesh)` gives the steps. Also on a Gmsh mesh
+partitioned by METIS over MPI ranks. Acoustic modelling only, no sponge
+(`tests/integratedTests/test_local_time_step_solver.py`).
+
 **2-D blocks and hybrid SEM + DG.** `makutu.mortar` tiles a SEP model with regular blocks, each at the
 size N v / (fmax ppw), glued by a symmetric interior penalty (run on the GPU by the FUnTiDES 2-D SEM
 solver of the `dev-2d` branch), and has a Python prototype that adds DG triangles along the model
