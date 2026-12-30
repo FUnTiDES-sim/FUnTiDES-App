@@ -7,6 +7,7 @@ import h5py
 import kokkos
 import pyfuntides.solver as FTSolver
 
+from .ReceiverNodes import ReceiverNodes
 from .WaveSolver import WaveSolver
 from ..tools.kokkosarrays import copy_to_device, funtides_array, to_numpy
 
@@ -87,23 +88,20 @@ class AcousticSolver(WaveSolver):
             self._rcv_weights_arr = np.ascontiguousarray(
                 np.array([self.receiverWeights[j] for j in self._rcv_valid_pos],
                          dtype=np.float32).reshape(self._rcv_valid_pos.size, (self.order + 1) ** self.dim))
-            self._rcv_valid_nodes    = None   # not used in this mode
             self._rcv_batch_api      = hasattr(self.solver, "get_wavefield_at_receivers")
             self._rcv_sample_api     = hasattr(self.solver, "sample_field_at")
             # Without a sampling API in the solver (FUnTiDES): interpolate in
             # Python from the element nodes, in the weight layout ix*n²+iy*n+iz
-            self._rcv_elem_nodes = None
+            self._rcv_nodes = None
             if not (self._rcv_batch_api or self._rcv_sample_api):
-                self._rcv_elem_nodes = self._receiverElementNodes(self._rcv_elem_arr)
+                self._rcv_nodes = ReceiverNodes(self._receiverElementNodes(self._rcv_elem_arr),
+                                                self._rcv_weights_arr)
         else:
-            # Fallback: nearest-node read from kk_pn_curr
+            # Fallback: nearest node
             rcv = np.asarray(self.receiverNodeIndices, dtype=np.int64)
             valid = rcv >= 0
             self._rcv_valid_pos   = np.where(valid)[0]
-            self._rcv_valid_nodes = rcv[valid]
-            self._rcv_elem_arr    = None
-            self._rcv_weights_arr = None
-            self._rcv_batch_api   = False
+            self._rcv_nodes       = ReceiverNodes(rcv[valid][:, None])
 
     def _createSolverData(self):
         wavefield = FTSolver.WavefieldAcoustic(self.kk_pn_prev, self.kk_pn_curr)
@@ -146,32 +144,22 @@ class AcousticSolver(WaveSolver):
         idx = time_sample // self._seismo_step
         if idx >= self._seismogram.shape[0]:
             return
-        if self._rcv_elem_arr is not None:
-            # SEM interpolation via FUnTiDES API
-            if self._rcv_batch_api:
-                # Batch path: single GPU kernel for all receivers
-                vals = self.solver.get_wavefield_at_receivers(
-                    data, 0, self._rcv_elem_arr, self._rcv_weights_arr)
-                self._seismogram[idx, self._rcv_valid_pos] = vals
-            elif self._rcv_elem_nodes is not None:
-                # Python path: weighted sum over the receiver element nodes.
-                # Current field of the data (time t, as sample_field_at): the
-                # buffers alternate at each swap, kk_pn_curr is not always it.
-                pn = to_numpy(data.get_current_field(0))
-                self._seismogram[idx, self._rcv_valid_pos] = np.sum(
-                    pn[self._rcv_elem_nodes] * self._rcv_weights_arr, axis=1)
-            else:
-                # Per-receiver fallback using sample_field_at
-                for col, elem, w in zip(self._rcv_valid_pos,
-                                        self._rcv_elem_arr,
-                                        self._rcv_weights_arr):
-                    self._seismogram[idx, col] = self.solver.sample_field_at(
-                        data, 0, int(elem), w)
+        if self._rcv_nodes is not None:
+            # Weighted sum over the receiver element nodes, or nearest node.
+            # Current field of the data (time t, as sample_field_at): the
+            # buffers alternate at each swap, kk_pn_curr is not always it.
+            self._seismogram[idx, self._rcv_valid_pos] = self._rcv_nodes.read(data.get_current_field(0))
+        elif self._rcv_batch_api:
+            # SEM interpolation via FUnTiDES API: single GPU kernel for all receivers
+            self._seismogram[idx, self._rcv_valid_pos] = self.solver.get_wavefield_at_receivers(
+                data, 0, self._rcv_elem_arr, self._rcv_weights_arr)
         else:
-            # Nearest-node fallback: direct read of the current field (the
-            # buffers alternate at each swap, kk_pn_curr is not always it)
-            pn = to_numpy(data.get_current_field(0))
-            self._seismogram[idx, self._rcv_valid_pos] = pn[self._rcv_valid_nodes]
+            # Per-receiver fallback using sample_field_at
+            for col, elem, w in zip(self._rcv_valid_pos,
+                                    self._rcv_elem_arr,
+                                    self._rcv_weights_arr):
+                self._seismogram[idx, col] = self.solver.sample_field_at(
+                    data, 0, int(elem), w)
         self._seismo_idx = idx + 1
 
     def getPressureAtReceivers(self):

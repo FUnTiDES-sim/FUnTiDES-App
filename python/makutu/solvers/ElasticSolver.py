@@ -3,8 +3,9 @@ import numpy as np
 import kokkos
 import pyfuntides.solver as FTSolver
 
+from .ReceiverNodes import ReceiverNodes
 from .WaveSolver import WaveSolver
-from ..tools.kokkosarrays import copy_to_device, from_numpy, funtides_array, to_numpy
+from ..tools.kokkosarrays import copy_to_device, funtides_array, to_numpy
 
 
 class ElasticSolver(WaveSolver):
@@ -75,7 +76,7 @@ class ElasticSolver(WaveSolver):
         self._seismogram_y = None
         self._seismogram_z = None
         self._seismo_step = 1
-        self._rcv_elem_nodes = None   # receiver element nodes (SEM interpolation)
+        self._rcv_nodes = None   # ReceiverNodes, built at the first record
 
         self.useDAS = False
 
@@ -115,7 +116,7 @@ class ElasticSolver(WaveSolver):
         n_receivers = len(self.receiverNodeIndices)
         for attr in ("_seismogram_x", "_seismogram_y", "_seismogram_z"):
             setattr(self, attr, np.zeros((n_seismo, n_receivers), dtype=np.float64))
-        self._rcv_elem_nodes = None   # receivers changed: recompute on next record
+        self._rcv_nodes = None   # receivers changed: recompute on next record
 
     def updateSourceAndReceivers(self,
                                   sourceElementIndices,
@@ -201,39 +202,27 @@ class ElasticSolver(WaveSolver):
     def _recordSeismogram(self, time_sample, data):
         if self._seismogram_x is None or self.receiverNodeIndices is None:
             return
-        if time_sample % self._seismo_step == 0:
-            idx = time_sample // self._seismo_step
-            if idx < self._seismogram_x.shape[0]:
-                seismos = (self._seismogram_x, self._seismogram_y, self._seismogram_z)
-                if self.receiverElementIndices is not None:
-                    # SEM interpolation over the receiver element nodes
-                    if self._rcv_elem_nodes is None:
-                        elems = np.asarray(self.receiverElementIndices)
-                        self._rcv_valid_pos = np.where(elems >= 0)[0]
-                        self._rcv_elem_nodes = self._receiverElementNodes(
-                            elems[self._rcv_valid_pos])
-                        self._rcv_weights_arr = np.array(
-                            [self.receiverWeights[j] for j in self._rcv_valid_pos],
-                            dtype=np.float32).reshape(self._rcv_valid_pos.size, (self.order + 1) ** self.dim)
-                        # Only these nodes leave the GPU
-                        nodes, position = np.unique(self._rcv_elem_nodes, return_inverse=True)
-                        self._rcv_position = position.reshape(self._rcv_elem_nodes.shape)
-                        self._kk_rcv_nodes = from_numpy(nodes.astype(np.int32)) if nodes.size else None
-                        self._kk_rcv_values = funtides_array([max(1, nodes.size)])
-                    if self._kk_rcv_nodes is None:       # no receiver on this rank
-                        return
-                    for c, seismo in enumerate(seismos):
-                        # Current field of the data (the buffers alternate at each swap)
-                        FTSolver.gather_nodes(data.get_current_field(c), self._kk_rcv_nodes, self._kk_rcv_values)
-                        seismo[idx, self._rcv_valid_pos] = np.sum(
-                            to_numpy(self._kk_rcv_values)[self._rcv_position] * self._rcv_weights_arr, axis=1)
-                else:
-                    # Nearest node; -1 flags a receiver on another rank
-                    rcv = np.asarray(self.receiverNodeIndices, dtype=np.int64)
-                    valid = np.where(rcv >= 0)[0]
-                    fields = [to_numpy(data.get_current_field(c)) for c in range(3)]
-                    for u, seismo in zip(fields, seismos):
-                        seismo[idx, valid] = u[rcv[valid]]
+        if time_sample % self._seismo_step != 0:
+            return
+        idx = time_sample // self._seismo_step
+        if idx >= self._seismogram_x.shape[0]:
+            return
+        if self._rcv_nodes is None:
+            # SEM interpolation over the receiver element nodes, or nearest node;
+            # -1 flags a receiver on another rank
+            interpolate = self.receiverElementIndices is not None
+            where = np.asarray(self.receiverElementIndices if interpolate else self.receiverNodeIndices)
+            self._rcv_valid_pos = np.where(where >= 0)[0]
+            where = where[self._rcv_valid_pos]
+            if interpolate:
+                weights = np.array([self.receiverWeights[j] for j in self._rcv_valid_pos], dtype=np.float32)
+                self._rcv_nodes = ReceiverNodes(self._receiverElementNodes(where),
+                                                weights.reshape(where.size, (self.order + 1) ** self.dim))
+            else:
+                self._rcv_nodes = ReceiverNodes(where[:, None])
+        for c, seismo in enumerate((self._seismogram_x, self._seismogram_y, self._seismogram_z)):
+            # Current field of the data (the buffers alternate at each swap)
+            seismo[idx, self._rcv_valid_pos] = self._rcv_nodes.read(data.get_current_field(c))
 
     def getDisplacementAtReceivers(self, component="z"):
         """
