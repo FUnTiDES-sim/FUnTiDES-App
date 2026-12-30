@@ -14,6 +14,10 @@ Sorties dans --out : <modèle>.npz (traces, instantané), <modèle>.json (élém
 Exemple :
     python apps/mortar/blocks_shots_2d.py --model seg2d --f0 8 --tmax 4 --out runs/mortar
 """
+# gmsh first: the conda-forge build (the only one for aarch64) needs a newer libstdc++ than the one
+# that numpy, kokkos and mpi4py load.
+import gmsh  # noqa: F401  isort: skip
+
 import argparse
 import json
 import os

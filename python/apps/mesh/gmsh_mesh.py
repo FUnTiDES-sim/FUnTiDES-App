@@ -7,6 +7,13 @@ Gmsh meshes for the FUnTiDES SEM solvers (makutu.mesh.gmshmesh).
   info      read a mesh through FUnTiDES at an order and print its size and bounding box
 """
 
+# gmsh first: the conda-forge build (the only one for aarch64) needs a newer libstdc++ than the one
+# that numpy, kokkos and mpi4py load.
+try:
+    import gmsh  # noqa: F401  isort: skip
+except ImportError:  # info reads a MSH 2.2 mesh without gmsh
+    pass
+
 import argparse
 from pathlib import Path
 

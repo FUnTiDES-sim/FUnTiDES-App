@@ -7,6 +7,10 @@ L2 des traces (offsets > 300 m) et de l'instantané à 0,6 T. Figure : écart en
 
     python apps/mortar/blocks_convergence_2d.py --model marmousi --tmax 3 --out runs/mortar_conv
 """
+# gmsh first: the conda-forge build (the only one for aarch64) needs a newer libstdc++ than the one
+# that numpy, kokkos and mpi4py load.
+import gmsh  # noqa: F401  isort: skip
+
 import argparse
 import json
 import os
