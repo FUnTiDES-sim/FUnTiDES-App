@@ -1,8 +1,9 @@
 """
 2-D acoustic shot with local time stepping (dt and dt/2) on a Gmsh mesh partitioned by METIS.
 
-Run with ``mpirun -np N python mpi_lts_shot.py MESH.msh OUTPUT.npz MODE STEPS.npz``. MODE: ``lts``; ``half``
-(the whole mesh at dt/2) or ``global`` (the whole mesh at dt). STEPS.npz holds dt and the cfl that separates
+Run with ``mpirun -np N python mpi_lts_shot.py MESH.msh OUTPUT.npz MODE STEPS.npz``. MODE: ``lts``;
+``weighted`` (the same, METIS gives each rank its share of the elements at dt/2); ``half`` (the whole mesh at
+dt/2) or ``global`` (the whole mesh at dt). STEPS.npz holds dt and the cfl that separates
 the two groups of elements; one rank computes it if the file does not exist. Used by test_mpi_metis.py.
 """
 
@@ -20,7 +21,7 @@ import kokkos  # noqa: E402
 kokkos.initialize()
 import pyfuntides.solver as FTSolver  # noqa: E402
 
-from makutu.mesh import GmshMesh  # noqa: E402
+from makutu.mesh import GmshMesh, LocalTimeStepWeights  # noqa: E402
 from makutu.solvers import SharedNodeComm  # noqa: E402
 from makutu.solvers.ReceiverNodes import ReceiverNodes  # noqa: E402
 from makutu.tools.kokkosarrays import copy_to_device, from_numpy, funtides_array, to_numpy  # noqa: E402
@@ -51,7 +52,12 @@ def largest_eigenvalue(solver, n, apply, iterations=400):
 
 def main(filename, output, mode, steps_file):
     comm = MPI.COMM_WORLD
-    mesh = GmshMesh(filename, ORDER, {10: (1500.0, 1000.0), 11: (2500.0, 1000.0)}, comm=comm)
+    materials = {10: (1500.0, 1000.0), 11: (2500.0, 1000.0)}
+    weights = None
+    if mode == "weighted":
+        steps = np.load(steps_file)
+        weights = LocalTimeStepWeights(ORDER, materials, steps["dt"], steps["cfl"])
+    mesh = GmshMesh(filename, ORDER, materials, comm=comm, weights=weights)
     model, n = mesh.model, mesh.model.get_number_of_nodes()
     solver = FTSolver.create_local_time_step_solver_2d(ORDER, FTSolver.ModelLocationType.ONELEMENTS)
     solver.compute_fe_init(model)
@@ -69,7 +75,7 @@ def main(filename, output, mode, steps_file):
         np.savez(steps_file, dt=dt, cfl=cfl, limit=limit, lts_limit=lts_limit)
     steps = np.load(steps_file)
     dt, cfl = float(np.float32(steps["dt"])), float(steps["cfl"])
-    if mode != "lts":
+    if mode in ("half", "global"):
         cfl = 1e6                                # no element at the half step
     if mode == "half":
         dt /= 2
@@ -90,8 +96,8 @@ def main(filename, output, mode, steps_file):
     mine = owner == comm.Get_rank()
     e, xi = points[0] if mine[0] else (0, None)
     term = ricker(0.5 * dt * np.arange(2 * n_steps))[None].astype(np.float32)  # samples at dt/2
-    weights = mesh.sourceWeights(xi) if mine[0] else np.zeros((ORDER + 1) ** 2, np.float32)
-    rhs = FTSolver.RhsAcoustic(from_numpy(term), from_numpy(np.array([e], np.int32)), from_numpy(weights[None]))
+    source_weights = mesh.sourceWeights(xi) if mine[0] else np.zeros((ORDER + 1) ** 2, np.float32)
+    rhs = FTSolver.RhsAcoustic(from_numpy(term), from_numpy(np.array([e], np.int32)), from_numpy(source_weights[None]))
     data = FTSolver.SEMsolverDataAcoustic(FTSolver.WavefieldAcoustic(funtides_array([n]), funtides_array([n])), rhs)
     held = [j for j in range(len(RECEIVERS)) if mine[j + 1]]
     nodes = np.array([[model.global_node_index(points[j + 1][0], i, 0, k) for k in range(ORDER + 1)

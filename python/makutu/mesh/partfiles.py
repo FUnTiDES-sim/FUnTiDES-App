@@ -41,25 +41,30 @@ class Part:
     interface_elements: np.ndarray   #: local elements holding a shared node, increasing
 
 
-def partitionDirectory(filename, nparts):
-    """Default directory of the part files: ``mesh_np4`` next to ``mesh.msh``."""
+def partitionDirectory(filename, nparts, weights=None):
+    """Default directory of the part files: ``mesh_np4`` next to ``mesh.msh``, ``mesh_np4_weighted`` with weights."""
     filename = Path(filename)
-    return filename.with_name(f"{filename.stem}_np{nparts}")
+    return filename.with_name(f"{filename.stem}_np{nparts}{'' if weights is None else '_weighted'}")
 
 
-def _signature(filename, nparts, element_rank):
+def _signature(filename, nparts, element_rank, weights=None):
     st = Path(filename).stat()
     owner = "metis" if element_rank is None else hashlib.sha1(np.asarray(element_rank, np.int32).tobytes()).hexdigest()
+    if weights is not None:
+        if element_rank is not None:
+            raise ValueError("give element_rank or weights, not both: the weights are for METIS")
+        owner = "metis " + (repr(weights) if callable(weights) else
+                            hashlib.sha1(np.asarray(weights, np.int64).tobytes()).hexdigest())
     return dict(version=1, size=st.st_size, mtime_ns=st.st_mtime_ns, nparts=int(nparts), owner=owner)
 
 
-def isPartitioned(filename, nparts, directory=None, element_rank=None):
+def isPartitioned(filename, nparts, directory=None, element_rank=None, weights=None):
     """True if the directory holds the parts of this version of the mesh file."""
-    info = Path(directory or partitionDirectory(filename, nparts)) / "partition.json"
+    info = Path(directory or partitionDirectory(filename, nparts, weights)) / "partition.json"
     if not info.exists():
         return False
     found = json.loads(info.read_text())
-    return all(found.get(k) == v for k, v in _signature(filename, nparts, element_rank).items())
+    return all(found.get(k) == v for k, v in _signature(filename, nparts, element_rank, weights).items())
 
 
 def _readMsh22(filename):
@@ -116,7 +121,7 @@ def _uniqueRows(rows):
     return order[new], inverse, np.bincount(group, minlength=int(new.sum()))
 
 
-def writePartition(filename, nparts, directory=None, element_rank=None):
+def writePartition(filename, nparts, directory=None, element_rank=None, weights=None):
     """
     Split a Gmsh mesh into ``nparts`` files, one per rank. Returns their directory.
 
@@ -126,12 +131,14 @@ def writePartition(filename, nparts, directory=None, element_rank=None):
             Q4 (2-D, (x, z) plane) or Hex8 (3-D) mesh; another format than MSH 2.2 ASCII is converted first
         nparts : int
         directory : str or Path, optional
-            Default: ``mesh_npN`` next to the mesh
+            Default: ``mesh_npN`` next to the mesh (``mesh_npN_weighted`` with weights)
         element_rank : array of int, optional
             Rank of each element, in the order of the file, instead of METIS
+        weights : LocalTimeStepWeights or array of int, optional
+            Weights of the elements for METIS (:func:`makutu.mesh.metisPartition`), in the order of the file
     """
-    directory = Path(directory or partitionDirectory(filename, nparts))
-    signature = _signature(filename, nparts, element_rank)
+    directory = Path(directory or partitionDirectory(filename, nparts, weights))
+    signature = _signature(filename, nparts, element_rank, weights)
     from .gmshmesh import convertToMsh22, mshVersion, physicalNames
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(filename)
@@ -140,7 +147,10 @@ def writePartition(filename, nparts, directory=None, element_rank=None):
             convertToMsh22(filename, path)
         dim, tags, xyz, (ids, corners, material), (_, faces, face_tag) = _readMsh22(path)
         names = {k: name for k, name in physicalNames(path).items() if k[0] in (dim - 1, dim)}
-    owner = metisPartition(corners, nparts) if element_rank is None else np.asarray(element_rank, np.int32)
+    if callable(weights):
+        weights = weights(np.searchsorted(tags, corners), xyz, material)
+    owner = (metisPartition(corners, nparts, weights) if element_rank is None
+             else np.asarray(element_rank, np.int32))
     if owner.shape != ids.shape or owner.min() < 0 or owner.max() >= nparts:
         raise ValueError(f"writePartition: element_rank must give a rank in [0, {nparts}) to each of the {len(ids)} elements")
     if np.bincount(owner, minlength=nparts).min() == 0:
@@ -274,7 +284,7 @@ def sharedNodes(comm, nodes, keys):
     return shared
 
 
-def readPart(comm, filename, order, materials, boundaries, directory=None, element_rank=None):
+def readPart(comm, filename, order, materials, boundaries, directory=None, element_rank=None, weights=None):
     """
     Local mesh of this rank, from its own part file. Rank 0 writes the parts first if they are missing or
     older than the mesh. Collective.
@@ -282,7 +292,7 @@ def readPart(comm, filename, order, materials, boundaries, directory=None, eleme
     Parameters
     ----------
         comm : mpi4py communicator
-        filename, directory, element_rank
+        filename, directory, element_rank, weights
             See :func:`writePartition`; the directory must be seen by every rank
         materials : dict
             ``{physical_tag: pyfuntides GmshAcousticMaterial}``
@@ -298,9 +308,9 @@ def readPart(comm, filename, order, materials, boundaries, directory=None, eleme
     if not hasattr(FTModel, "set_boundary_flags"):
         raise RuntimeError("this FUnTiDES has no set_boundary_flags: rebuild and install it")
     rank, size = comm.Get_rank(), comm.Get_size()
-    directory = Path(directory or partitionDirectory(filename, size))
-    _together(comm, lambda: rank or isPartitioned(filename, size, directory, element_rank)
-              or writePartition(filename, size, directory, element_rank))
+    directory = Path(directory or partitionDirectory(filename, size, weights))
+    _together(comm, lambda: rank or isPartitioned(filename, size, directory, element_rank, weights)
+              or writePartition(filename, size, directory, element_rank, weights))
 
     def local():
         info = json.loads((directory / "partition.json").read_text())

@@ -11,8 +11,10 @@ import pytest
 pytest.importorskip("gmsh")
 FTSolver = pytest.importorskip("pyfuntides.solver")
 
-from makutu.mesh import generateHexBox, generateQuadRectangle, metisPartition, writePartition  # noqa: E402
+from makutu.mesh import (LocalTimeStepWeights, generateHexBox, generateQuadRectangle, metisPartition,  # noqa: E402
+                         writePartition)
 from makutu.mesh.partfiles import isPartitioned  # noqa: E402
+from makutu.mesh.partition import _libmetis  # noqa: E402
 
 pytestmark = [
     pytest.mark.skipif(shutil.which("mpirun") is None, reason="mpirun not found"),
@@ -274,6 +276,120 @@ def test_elastic_on_a_partition(tmp_path, figure_path):
         fig.savefig(figure_path())
         plt.close(fig)
     assert max(max(e) for e in errors.values()) < 1e-4
+
+
+def metis_library():
+    try:
+        return bool(_libmetis())
+    except RuntimeError:
+        return False
+
+
+needs_metis = pytest.mark.skipif(not metis_library(), reason="no METIS library")
+
+
+@needs_metis
+@pytest.mark.parametrize("nparts", [2, 4, 7])
+def test_weights_are_balanced(nparts):
+    corners = grid_corners(60, 40)
+    marked = np.arange(len(corners)) % 60 < 15                       # the elements of the left quarter
+    part = metisPartition(corners, nparts, np.column_stack([np.ones(len(corners), int), marked]))
+    assert part.dtype == np.int32 and part.shape == (len(corners),)
+    for count in (np.bincount(part, minlength=nparts), np.bincount(part, marked, nparts)):
+        assert count.max() < 1.1 * count.mean() and count.min() > 0.85 * count.mean()
+    # One weight per element: the sums are balanced, not the numbers of elements
+    weights = 1 + 9 * marked
+    sums = np.bincount(metisPartition(corners, nparts, weights), weights, nparts)
+    assert sums.max() < 1.1 * sums.mean()
+    for wrong in (weights[:-1], 0.5 * weights, -weights, 0 * weights):
+        with pytest.raises(ValueError):
+            metisPartition(corners, nparts, wrong)
+
+
+def test_metis_library_of_the_user(monkeypatch):
+    monkeypatch.setenv("MAKUTU_METIS_LIBRARY", "/nowhere/libmetis.so")
+    with pytest.raises(RuntimeError, match="nowhere"):
+        metisPartition(grid_corners(4, 4), 2, np.ones(16, int))
+
+
+@needs_metis
+def test_part_files_follow_the_weights(tmp_path):
+    mesh = tmp_path / "mesh.msh"
+    generateQuadRectangle(mesh, 1000.0, 1000.0, 100.0, structured=False)
+    add_fast_layer(mesh, 2, 400.0)
+    materials = {10: (1500.0, 1000.0), 11: 2500.0}
+    weights = LocalTimeStepWeights(3, materials, 5e-3, 0.44)
+    plain, directory = writePartition(mesh, 3), writePartition(mesh, 3, weights=weights)
+    assert directory != plain and isPartitioned(mesh, 3) and isPartitioned(mesh, 3, weights=weights)
+    assert isPartitioned(mesh, 3, weights=LocalTimeStepWeights(3, materials, 5e-3, 0.44))
+    assert not isPartitioned(mesh, 3, weights=LocalTimeStepWeights(3, materials, 4e-3, 0.44))
+    assert not isPartitioned(mesh, 3, plain, weights=weights)
+    with pytest.raises(ValueError):
+        writePartition(mesh, 3, weights=LocalTimeStepWeights(3, {10: 1500.0}, 5e-3, 0.44))      # no velocity for 11
+    with pytest.raises(ValueError):
+        writePartition(mesh, 3, element_rank=np.load(plain / "element_rank.npy"), weights=weights)
+    box = tmp_path / "box.msh"
+    generateHexBox(box, (1000.0,) * 3, 4)
+    with pytest.raises(ValueError):
+        writePartition(box, 2, weights=weights)
+
+
+@needs_metis
+def test_local_time_step_with_balanced_parts(tmp_path, figure_path):
+    """METIS with the weights of the local time stepping: every rank has its share of the elements at dt / 2, and
+    the traces do not change. The elements at dt / 2 are those of FUnTiDES."""
+    if not hasattr(getattr(FTSolver, "SEMsolver2DLocalTimeStep_Q3_onelements", None), "compute_fine_correction"):
+        pytest.skip("FUnTiDES without local time stepping on a distributed mesh")
+    mesh, steps = tmp_path / "mesh.msh", tmp_path / "steps.npz"
+    generateQuadRectangle(mesh, 1000.0, 1000.0, 20.0, structured=False)
+    add_fast_layer(mesh, 2, 400.0)
+
+    def shot(n, mode):
+        out = tmp_path / f"{mode}{n}.npz"
+        run_mpi(n, "mpi_lts_shot.py", mesh, out, mode, steps)
+        return dict(np.load(out))
+
+    single = shot(1, "lts")
+    ref = single["traces"].astype(np.float64)
+    runs = {(n, mode): shot(n, mode) for n, mode in ((7, "lts"), (2, "weighted"), (4, "weighted"), (7, "weighted"))}
+    counts = {}
+    for (n, mode), run in runs.items():
+        error = np.linalg.norm(run["traces"] - ref) / np.linalg.norm(ref)
+        counts[n, mode] = [np.bincount(run["rank"], minlength=n), np.bincount(run["rank"], run["fine"], n).astype(int),
+                           run["support"]]
+        print(f"[ METIS local time step, {mode} ] {n} ranks: relative difference {error:.1e}; per rank: elements "
+              f"{counts[n, mode][0].tolist()}, at dt / 2 {counts[n, mode][1].tolist()}, corrected "
+              f"{counts[n, mode][2].tolist()}")
+        assert error < 1e-4 and run["fine"].sum() == single["fine"].sum()
+        if mode == "weighted":
+            for count in (counts[n, mode][0], counts[n, mode][2]):
+                assert count.max() < 1.1 * count.mean()
+    if figure_path():
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(2, 3, figsize=(17, 10))
+        time, scale = (np.arange(len(ref)) + 1) * float(single["dt"]), np.abs(ref).max(axis=0)
+        for a, mode, title in ((ax[0], "lts", "sans poids"), (ax[1], "weighted", "avec poids")):
+            run, (elements, fine, _) = runs[7, mode], counts[7, mode]
+            c, on = run["centres"], run["fine"]
+            a[0].scatter(c[:, 0], c[:, 1], c=run["rank"], cmap="tab10", vmin=0, vmax=9, s=14, marker="s")
+            a[0].scatter(c[on, 0], c[on, 1], c="k", s=1.5)
+            a[0].set(title=f"METIS {title}, 7 rangs (points : éléments à dt / 2)", xlabel="x (m)",
+                     ylabel="hauteur (m)", aspect="equal")
+            a[1].bar(np.arange(7) - 0.2, elements, 0.4, color="0.7", label="tous les éléments")
+            a[1].bar(np.arange(7) + 0.2, fine, 0.4, color="tab:red", label="éléments à dt / 2")
+            a[1].set(title=f"éléments par rang, {title}", xlabel="rang", ylim=(0, 560))
+            a[1].legend(loc="upper right", ncol=2)
+            for j in range(ref.shape[1]):
+                a[2].plot(time, ref[:, j] / scale[j] + 2 * j, "k", lw=2, label="1 rang" if j == 0 else None)
+                a[2].plot(time, run["traces"][:, j] / scale[j] + 2 * j, "r--", lw=1, label="7 rangs" if j == 0 else None)
+            a[2].set(title=f"pression aux récepteurs, {title}", xlabel="t (s)", ylabel="récepteur (décalage 2)")
+            a[2].legend(loc="upper left")
+        fig.tight_layout()
+        figure_path().parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(figure_path())
+        plt.close(fig)
 
 
 def test_local_time_step_on_a_partition(tmp_path, figure_path):

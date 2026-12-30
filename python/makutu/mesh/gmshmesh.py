@@ -307,6 +307,9 @@ class GmshMesh:
             Rank of each element of the file, instead of METIS (used on rank 0)
         partition_directory : str or Path, optional
             Directory of the part files, seen by every rank. Default: ``mesh_npN`` next to ``mesh.msh``
+        weights : LocalTimeStepWeights or array of int, optional
+            Weights of the elements for METIS (used on rank 0), to give the same work to each rank:
+            :class:`~makutu.mesh.LocalTimeStepWeights` for the local time stepping
 
     Attributes
     ----------
@@ -325,7 +328,7 @@ class GmshMesh:
     """
 
     def __init__(self, filename, order, materials, boundaries=None, dim=None, comm=None, element_rank=None,
-                 partition_directory=None):
+                 partition_directory=None, weights=None):
         self.filename = Path(filename)
         self.order = int(order)
         if isinstance(materials, (str, os.PathLike)):
@@ -342,7 +345,8 @@ class GmshMesh:
             from .partfiles import readPart
             self.dim, self.boundaries, self.data, self.partition = readPart(
                 self.comm, self.filename, self.order, gmsh_materials,
-                lambda dim, names: self._boundaryFlags(boundaries, dim, names), partition_directory, element_rank)
+                lambda dim, names: self._boundaryFlags(boundaries, dim, names), partition_directory, element_rank,
+                weights)
             if dim not in (None, self.dim):
                 raise ValueError(f"{self.filename}: {self.dim}-D mesh, dim={dim} asked")
             self.element_rank = self.partition.element_rank
