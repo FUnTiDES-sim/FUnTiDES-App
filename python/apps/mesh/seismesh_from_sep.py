@@ -19,6 +19,7 @@ Modelling on it:  mesh = makutu.mesh.GmshMesh("out/mesh.msh", order, "out/materi
 import argparse
 import json
 from pathlib import Path
+import gmsh
 
 
 def main():
