@@ -108,6 +108,25 @@ def test_part_files_follow_the_mesh(tmp_path):
         writePartition(mesh, 3, element_rank=np.zeros(5, int))
 
 
+def test_part_files_of_a_copied_mesh(tmp_path):
+    mesh = tmp_path / "mesh.msh"
+    generateQuadRectangle(mesh, 1000.0, 1000.0, 100.0)
+    second = 1_796_310_085 * 10**9
+    date = second + 455_784_845
+    os.utime(mesh, ns=(date, date))
+    writePartition(mesh, 2)
+    for copied in (date, second + 455_784_000, second + 455_000_000, second):        # cut by the copy
+        os.utime(mesh, ns=(copied, copied))
+        assert isPartitioned(mesh, 2)
+    for changed in (date + 1, second + 1, second + 10**9, second - 10**9):  # another version of the mesh
+        os.utime(mesh, ns=(changed, changed))
+        assert not isPartitioned(mesh, 2)
+    with open(mesh, "a") as f:
+        f.write("\n")
+    os.utime(mesh, ns=(second, second))
+    assert not isPartitioned(mesh, 2)                                                 # same date, another size
+
+
 @pytest.mark.parametrize("dim", [2, 3])
 def test_partition_matches_single_process(tmp_path, dim, figure_path):
     mesh = tmp_path / "mesh.msh"

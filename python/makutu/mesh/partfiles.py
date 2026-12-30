@@ -59,12 +59,19 @@ def _signature(filename, nparts, element_rank, weights=None):
 
 
 def isPartitioned(filename, nparts, directory=None, element_rank=None, weights=None):
-    """True if the directory holds the parts of this version of the mesh file."""
+    """
+    True if the directory holds the parts of this version of the mesh file: same size, same date.
+
+    A copy may cut the date of the mesh to the second (tar, some file systems): the parts are still valid.
+    """
     info = Path(directory or partitionDirectory(filename, nparts, weights)) / "partition.json"
     if not info.exists():
         return False
     found = json.loads(info.read_text())
-    return all(found.get(k) == v for k, v in _signature(filename, nparts, element_rank, weights).items())
+    expected = _signature(filename, nparts, element_rank, weights)
+    date, written = expected.pop("mtime_ns"), found.get("mtime_ns", -1)
+    return (any(date == written - written % unit for unit in (1, 10**3, 10**6, 10**9))
+            and all(found.get(k) == v for k, v in expected.items()))
 
 
 def _readMsh22(filename):
