@@ -4,7 +4,7 @@ import kokkos
 import pyfuntides.solver as FTSolver
 
 from .WaveSolver import WaveSolver
-from ..tools.kokkosarrays import copy_to_device, funtides_array, to_numpy
+from ..tools.kokkosarrays import copy_to_device, from_numpy, funtides_array, to_numpy
 
 
 class ElasticSolver(WaveSolver):
@@ -91,6 +91,14 @@ class ElasticSolver(WaveSolver):
     # ------------------------------------------------------------------
     # Initialization
     # ------------------------------------------------------------------
+
+    def initialize(self):
+        """See :meth:`WaveSolver.initialize`."""
+        if self.dim != 3:
+            raise ValueError("the elastic solver is 3-D")
+        if not getattr(self.locator, "elastic", True):
+            raise ValueError("elastic solver on a mesh without S velocity: give (vp, rho, vs) for each material")
+        super().initialize()
 
     def _allocateWavefield(self):
         for attr in ("kk_wavefield_x", "kk_wavefield_y", "kk_wavefield_z"):
@@ -196,8 +204,6 @@ class ElasticSolver(WaveSolver):
         if time_sample % self._seismo_step == 0:
             idx = time_sample // self._seismo_step
             if idx < self._seismogram_x.shape[0]:
-                # Current field of the data (the buffers alternate at each swap)
-                fields = [to_numpy(data.get_current_field(c)) for c in range(3)]
                 seismos = (self._seismogram_x, self._seismogram_y, self._seismogram_z)
                 if self.receiverElementIndices is not None:
                     # SEM interpolation over the receiver element nodes
@@ -209,19 +215,30 @@ class ElasticSolver(WaveSolver):
                         self._rcv_weights_arr = np.array(
                             [self.receiverWeights[j] for j in self._rcv_valid_pos],
                             dtype=np.float32).reshape(self._rcv_valid_pos.size, (self.order + 1) ** self.dim)
-                    for u, seismo in zip(fields, seismos):
+                        # Only these nodes leave the GPU
+                        nodes, position = np.unique(self._rcv_elem_nodes, return_inverse=True)
+                        self._rcv_position = position.reshape(self._rcv_elem_nodes.shape)
+                        self._kk_rcv_nodes = from_numpy(nodes.astype(np.int32)) if nodes.size else None
+                        self._kk_rcv_values = funtides_array([max(1, nodes.size)])
+                    if self._kk_rcv_nodes is None:       # no receiver on this rank
+                        return
+                    for c, seismo in enumerate(seismos):
+                        # Current field of the data (the buffers alternate at each swap)
+                        FTSolver.gather_nodes(data.get_current_field(c), self._kk_rcv_nodes, self._kk_rcv_values)
                         seismo[idx, self._rcv_valid_pos] = np.sum(
-                            u[self._rcv_elem_nodes] * self._rcv_weights_arr, axis=1)
+                            to_numpy(self._kk_rcv_values)[self._rcv_position] * self._rcv_weights_arr, axis=1)
                 else:
                     # Nearest node; -1 flags a receiver on another rank
                     rcv = np.asarray(self.receiverNodeIndices, dtype=np.int64)
                     valid = np.where(rcv >= 0)[0]
+                    fields = [to_numpy(data.get_current_field(c)) for c in range(3)]
                     for u, seismo in zip(fields, seismos):
                         seismo[idx, valid] = u[rcv[valid]]
 
     def getDisplacementAtReceivers(self, component="z"):
         """
-        Return the accumulated seismogram for a single displacement component.
+        Return the accumulated seismogram for a single displacement component. With several
+        MPI ranks, the receivers of all the ranks (collective call).
 
         Parameters
         ----------
@@ -234,6 +251,10 @@ class ElasticSolver(WaveSolver):
         """
         assert component.lower() in ("x", "y", "z"), "component must be 'x', 'y' or 'z'"
         u = getattr(self, f"_seismogram_{component.lower()}")
+        if u is not None and self._mpi_active():
+            # Each rank records its own receivers, the others stay at zero
+            from mpi4py import MPI
+            u = self.comm.allreduce(u, op=MPI.SUM)
         # FUnTiDES uz is positive upwards
         return -u if component.lower() == "z" and u is not None else u
 

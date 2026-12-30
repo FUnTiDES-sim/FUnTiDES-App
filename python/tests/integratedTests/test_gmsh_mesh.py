@@ -16,7 +16,7 @@ from makutu.mesh import GmshMesh, generateHexBox, generateQuadRectangle, mshVers
 from makutu.mesh.CartesianUnstructModel import build_cartesian_unstruct_model  # noqa: E402
 from makutu.mesh.gmshmesh import _shape, physicalNames  # noqa: E402
 from makutu.mesh.seismesh import plots  # noqa: E402
-from makutu.solvers import AcousticSolver  # noqa: E402
+from makutu.solvers import AcousticSolver, ElasticSolver  # noqa: E402
 
 from test_acoustic_2d import exact_2d  # noqa: E402
 from makutu.tools.kokkosarrays import to_numpy  # noqa: E402
@@ -142,6 +142,42 @@ def test_3d_box_matches_cartesian_mesh(tmp_path, figure_path):
         plots.plot_traces(figure_path("traces"), d_cart, d_gmsh, 1e-3, [str(r) for r in RECEIVERS_3D],
                           "cube gmsh contre maillage cartésien", ("cartésien", "gmsh"))
     assert np.all(diff < 1e-4)
+
+
+def test_3d_elastic_box_matches_cartesian_mesh(tmp_path, figure_path):
+    """Elastic materials read from the CSV file: same displacements as the Cartesian elastic model."""
+    generateHexBox(tmp_path / "box.msh", (L3, L3, L3), NE3)
+    (tmp_path / "box.csv").write_text("physical_tag,vp,rho,vs\n10,1500,1,755\n")     # medium of the Cartesian builder
+    mesh = GmshMesh(tmp_path / "box.msh", 2, tmp_path / "box.csv")
+    assert mesh.elastic and mesh.materials == {10: (1500.0, 1.0, 755.0)}
+    params = FTModel.CartesianParams_f32_i32(2, NE3, NE3, NE3, L3, L3, L3, False, True)
+    model = FTModel.CartesianUnstructBuilder_f32_i32(params).get_model()
+    h = L3 / NE3
+    p = np.array([SOURCE_3D[0], SOURCE_3D[1], L3 - SOURCE_3D[2]])
+    weights = mesh.sourceWeights(2.0 * (p - np.floor(p / h) * h) / h - 1.0)[None]
+    runs = []
+    for kwargs in (mesh.solver_kwargs(), dict(model=model, order=2, lx=L3, ly=L3, lz=L3, ex=NE3, ey=NE3, ez=NE3)):
+        solver = ElasticSolver(sourceComponents=("x", "z"), **solver_kwargs(5e-4, 0.8), **kwargs)
+        solver.initialize()
+        solver.updateSourceAndReceiversFromCoords([SOURCE_3D], RECEIVERS_3D, sourceWeights=weights)
+        solver.evaluateSource()
+        for t in range(solver.n_time_steps):
+            solver.execute(t)
+        runs.append(np.hstack(solver.getAllDisplacementAtReceivers()))
+    gmsh, cartesian = runs
+    assert np.isfinite(cartesian).all() and np.abs(cartesian).max() > 0
+    # Per component and receiver, relative to the whole displacement of the receiver (uy vanishes below the source)
+    size = np.linalg.norm(np.linalg.norm(cartesian, axis=0).reshape(3, -1), axis=0)
+    diff = np.linalg.norm(gmsh - cartesian, axis=0).reshape(3, -1) / size
+    print(f"[ gmsh 3-D elastic ] relative difference with the Cartesian mesh: {diff}")
+    if figure_path():
+        plots.plot_traces(figure_path("traces"), cartesian, gmsh, 5e-4,
+                          [f"{c} {r}" for c in ("ux", "uy", "uz") for r in RECEIVERS_3D],
+                          "élastique, cube gmsh contre maillage cartésien", ("cartésien", "gmsh"))
+    assert np.all(diff < 1e-3)
+    acoustic = GmshMesh(tmp_path / "box.msh", 2, {10: (1500.0, 1000.0)})
+    with pytest.raises(ValueError):
+        ElasticSolver(**solver_kwargs(5e-4, 0.8), **acoustic.solver_kwargs()).initialize()
 
 
 def test_3d_unstructured_box(tmp_path, figure_path):

@@ -1,12 +1,13 @@
 """
-Acoustic shot on a Gmsh mesh partitioned by METIS.
+Shot on a Gmsh mesh partitioned by METIS.
 
-Run with ``mpirun -np N python mpi_gmsh_shot.py MESH.msh OUTPUT.npz [SPONGE]`` (width of the sponge
-layers, m): rank 0 writes the traces (reduced over the ranks), the last field and the partition. Used by test_mpi_metis.py.
+Run with ``mpirun -np N python mpi_gmsh_shot.py MESH.msh OUTPUT.npz [SPONGE [elastic]]`` (width of the sponge
+layers, m; acoustic by default): rank 0 writes the traces (reduced over the ranks), the last field and the partition. Used by test_mpi_metis.py.
 """
 
 import os
 import sys
+from functools import partial
 
 import numpy as np
 from mpi4py import MPI
@@ -20,7 +21,7 @@ kokkos.initialize()
 import pyfuntides.solver as FTSolver  # noqa: E402
 
 from makutu.mesh import GmshMesh  # noqa: E402
-from makutu.solvers import AcousticSolver  # noqa: E402
+from makutu.solvers import AcousticSolver, ElasticSolver  # noqa: E402
 from makutu.tools.kokkosarrays import to_numpy  # noqa: E402
 
 DT, TMAX = 5e-4, 0.7
@@ -34,16 +35,20 @@ def points(dim):
                                    for z in (45.0, 500.0)]
 
 
-def main(filename, output, sponge=0.0):
+def main(filename, output, sponge=0.0, physics="acoustic"):
+    elastic = physics == "elastic"
     comm = MPI.COMM_WORLD
     on_gpu = kokkos.DefaultMemorySpace != kokkos.HostSpace
-    mesh = GmshMesh(filename, 2, {10: (1500.0, 1000.0), 11: (2500.0, 1000.0)}, comm=comm)
+    materials = ({10: (2250.0, 2000.0, 1300.0), 11: (3000.0, 2200.0, 1700.0)} if elastic
+                 else {10: (1500.0, 1000.0), 11: (2500.0, 1000.0)})
+    mesh = GmshMesh(filename, 3 if elastic else 2, materials, comm=comm)
     source, receivers = points(mesh.dim)
     if mesh.partition is not None:
         assert np.array_equal(np.flatnonzero(mesh.element_rank == comm.Get_rank()), mesh.partition.elements)
     # Mesh vertices as receivers: some lie on the interfaces between the parts
     receivers = receivers + np.load(output + ".nodes.npy").tolist()
-    solver = AcousticSolver(implem_type=FTSolver.ImplemType.MAKUTU, mesh_type=FTSolver.MeshType.UNSTRUCT,
+    solver_class = partial(ElasticSolver, sourceComponents=("x", "z")) if elastic else AcousticSolver
+    solver = solver_class(implem_type=FTSolver.ImplemType.MAKUTU, mesh_type=FTSolver.MeshType.UNSTRUCT,
                             model_location=FTSolver.ModelLocationType.ONELEMENTS, dt=DT, minTime=0.0,
                             maxTime=TMAX, dtSeismo=DT, sourceType="ricker2", sourceFreq=8.0,
                             sponge_size=[float(sponge)] * 3, surface_sponge=True, taper_delta=1e-3,
@@ -56,8 +61,9 @@ def main(filename, output, sponge=0.0):
     solver.evaluateSource()
     for t in range(solver.n_time_steps):
         solver.execute(t)
-    current = to_numpy(solver.data.get_current_field(0))
-    xyz = np.array([[mesh.model.node_coord(n, a) for a in range(3)] for n in range(current.size)])
+    # One column per component
+    current = np.stack([to_numpy(solver.data.get_current_field(c)) for c in range(solver._numComponents())], axis=1)
+    xyz = np.array([[mesh.model.node_coord(n, a) for a in range(3)] for n in range(len(current))])
     field = comm.gather(np.column_stack([xyz, current]), root=0)
     if mesh.partition is not None:
         # The copies of a shared node are the same float32: otherwise they drift apart
@@ -68,7 +74,8 @@ def main(filename, output, sponge=0.0):
             assert np.abs(there - xyz[n]).max() < 1e-2 and np.array_equal(values, current[n])
         MPI.Request.waitall(requests)
     interface = comm.gather(0 if mesh.partition is None else mesh.interface_elements.size, root=0)
-    traces = solver.getPressureAtReceivers()
+    # Elastic: ux, uy and uz one after the other
+    traces = np.hstack(solver.getAllDisplacementAtReceivers()) if elastic else solver.getPressureAtReceivers()
     held = comm.gather(int(sum(e >= 0 for e in solver.receiverElementIndices)), root=0)
     neighbours = comm.gather(sorted(mesh.shared_nodes or {}), root=0)
     centres = comm.gather(mesh._corners.mean(axis=1), root=0)
@@ -76,7 +83,7 @@ def main(filename, output, sponge=0.0):
         assert sum(held) == len(receivers)              # each receiver on one rank only
         np.savez(output, traces=traces, centres=np.concatenate(centres),
                  rank=np.repeat(np.arange(len(centres)), [len(c) for c in centres]),
-                 max_neighbours=max(map(len, neighbours)), receivers=receivers, interface=interface,
+                 max_neighbours=max(map(len, neighbours)), receivers=receivers, interface=interface, on_gpu=on_gpu,
                  field=np.concatenate(field))
     try:
         solver.updateSourceAndReceiversFromCoords([source], [[5000.0, 0.0, 10.0]])

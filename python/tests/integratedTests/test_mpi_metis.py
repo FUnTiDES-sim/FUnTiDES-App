@@ -202,6 +202,67 @@ def test_computing_during_the_exchange(tmp_path, dim, figure_path):
     assert error < 1e-4
 
 
+def test_elastic_on_a_partition(tmp_path, figure_path):
+    """Elastic shot (two media, sponge layers, free surface): same displacements with 1 to 7 ranks, and
+    with or without computation during the exchange of the three components."""
+    mesh = tmp_path / "mesh.msh"
+    generateHexBox(mesh, (1000.0,) * 3, 20, structured=False)
+    add_fast_layer(mesh, 3, 400.0)
+    runs = {}
+    for n, overlap in ((1, "1"), (2, "1"), (4, "0"), (4, "1"), (7, "1")):
+        out = tmp_path / f"np{n}_{overlap}.npz"
+        np.save(str(out) + ".nodes.npy", vertices(mesh, 3))
+        runs[n, overlap] = run_shot(n, mesh, out, 250.0, "elastic", MAKUTU_OVERLAP=overlap)
+    split = lambda run: np.split(run["traces"].astype(np.float64), 3, axis=1)          # noqa: E731
+    ref = split(runs[1, "1"])
+    assert all(np.isfinite(u).all() and np.abs(u).max() > 0 for u in ref)
+    errors = {k: [np.linalg.norm(u - r) / np.linalg.norm(r) for u, r in zip(split(run), ref)]
+              for k, run in runs.items() if k != (1, "1")}
+    where = "GPU" if runs[1, "1"]["on_gpu"] else "CPU"
+    for (n, overlap), e in errors.items():
+        print(f"[ METIS elastic 3-D, {where} ] {n} ranks, during the exchange: {'yes' if overlap == '1' else 'no'}: "
+              f"relative difference ux {e[0]:.1e}, uy {e[1]:.1e}, uz {e[2]:.1e}")
+    if figure_path():
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(2, 3, figsize=(17, 9.5))
+        last = runs[7, "1"]
+        c = last["centres"]
+        cut = np.abs(c[:, 1] - 500.0) < 30.0
+        ax[0, 0].scatter(c[cut, 0], c[cut, 2], c=last["rank"][cut], cmap="tab10", vmin=0, vmax=9, s=40, marker="s")
+        ax[0, 0].axhline(400.0, color="k", ls="--")
+        ax[0, 0].set(title="METIS, 7 rangs (coupe y = 500 m), deux milieux", xlabel="x (m)", ylabel="hauteur (m)",
+                     aspect="equal")
+        f = last["field"]
+        f = f[np.abs(f[:, 1] - 500.0) < 20.0]
+        for a, col, name in ((ax[0, 1], 3, "ux"), (ax[0, 2], 5, "uz (vers le haut)")):
+            peak = 0.5 * np.abs(f[:, col]).max()
+            im = a.scatter(f[:, 0], f[:, 2], c=f[:, col], s=6, cmap="seismic", vmin=-peak, vmax=peak)
+            a.set(title=f"{name} à 0,7 s, 7 rangs", xlabel="x (m)", ylabel="hauteur (m)", aspect="equal")
+            fig.colorbar(im, ax=a, shrink=0.8)
+        time = np.arange(len(ref[0])) * 5e-4
+        for a, i, name in ((ax[1, 0], 0, "ux"), (ax[1, 1], 2, "uz")):
+            scale, u = np.abs(ref[i][:, :6]).max(), split(last)[i]
+            for j in range(6):
+                a.plot(time, ref[i][:, j] / scale + j, "k", lw=2, label="1 rang" if j == 0 else None)
+                a.plot(time, u[:, j] / scale + j, "r--", lw=1, label="7 rangs" if j == 0 else None)
+            a.set(title=f"{name}, 6 récepteurs", xlabel="t (s)", ylim=(-1.2, 7.6))
+            a.legend(loc="upper left", ncol=2)
+        peak = max(np.abs(r).max() for r in ref)
+        for (n, overlap), run in runs.items():
+            if (n, overlap) != (1, "1"):
+                d = np.max([np.abs(u - r).max(axis=1) for u, r in zip(split(run), ref)], axis=0) / peak
+                ax[1, 2].semilogy(time, d + 1e-12, label=f"{n} rangs" + ("" if overlap == "1" else ", échange après"))
+        ax[1, 2].set(title="écart max avec 1 rang / amplitude max", xlabel="t (s)")
+        ax[1, 2].legend()
+        fig.tight_layout()
+        figure_path().parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(figure_path())
+        plt.close(fig)
+    assert max(max(e) for e in errors.values()) < 1e-4
+
+
 def add_fast_layer(mesh, dim, height):
     """Physical tag 11 instead of 10 for the elements below ``height`` (MSH 2.2 ASCII file)."""
     lines = mesh.read_text().splitlines()

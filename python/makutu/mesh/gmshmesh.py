@@ -221,9 +221,11 @@ def generateQuadRectangle(output, lx, lz, size, structured=False, free_surface=T
 
 
 def readMaterials(filename):
-    """``{physical_tag: (vp, rho)}`` from a CSV file with columns ``physical_tag,vp,rho``."""
+    """``{physical_tag: (vp, rho)}`` from a CSV file with columns ``physical_tag,vp,rho``, or
+    ``{physical_tag: (vp, rho, vs)}`` with a fourth column ``vs`` (elastic)."""
     with open(filename, newline="") as f:
-        return {int(row["physical_tag"]): (float(row["vp"]), float(row.get("rho") or 1.0))
+        return {int(row["physical_tag"]): (float(row["vp"]), float(row.get("rho") or 1.0),
+                                           *([float(row["vs"])] if row.get("vs") else []))
                 for row in csv.DictReader(f)}
 
 
@@ -276,7 +278,7 @@ def _shape(xi):
 
 class GmshMesh:
     """
-    FUnTiDES model of a Gmsh mesh (one acoustic material per cell group) and location
+    FUnTiDES model of a Gmsh mesh (one material per cell group) and location
     of points in its elements.
 
     Parameters
@@ -288,7 +290,8 @@ class GmshMesh:
             Polynomial order of the SEM
         materials : dict or str
             ``{physical_tag: (vp, rho)}`` (or ``{tag: vp}``, rho = 1), or the path of a
-            CSV file ``physical_tag,vp,rho``
+            CSV file ``physical_tag,vp,rho``. Elastic model (3-D, :class:`~makutu.solvers.ElasticSolver`):
+            ``(vp, rho, vs)`` for every group, or a fourth CSV column ``vs``
         boundaries : dict, optional
             ``{physical_tag: "surface" | "damping"}`` (also ``"free"``, ``"absorbing"``)
             for the boundary groups. Default: from the names of the groups, a name
@@ -309,6 +312,8 @@ class GmshMesh:
     ----------
         model : pyfuntides ModelUnstruct_f32_i32
         dim, order : int
+        elastic : bool
+            True if the materials have an S velocity
         top : float
             Mesh height of the depth z = 0 (highest node)
         lower, upper : np.ndarray
@@ -328,9 +333,11 @@ class GmshMesh:
         self.materials = {int(t): (tuple(map(float, m)) if np.ndim(m) else (float(m), 1.0))
                           for t, m in materials.items()}
 
+        self.elastic = any(len(m) > 2 and m[2] > 0 for m in self.materials.values())
+
         self.comm = comm if comm is not None and comm.Get_size() > 1 else None
         self.partition = self.element_rank = None
-        gmsh_materials = {t: FTModel.GmshAcousticMaterial(vp, rho) for t, (vp, rho) in self.materials.items()}
+        gmsh_materials = {t: FTModel.GmshAcousticMaterial(*m) for t, m in self.materials.items()}
         if self.comm is not None:
             from .partfiles import readPart
             self.dim, self.boundaries, self.data, self.partition = readPart(
