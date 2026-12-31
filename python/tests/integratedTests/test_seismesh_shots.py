@@ -46,21 +46,30 @@ def shot(mesh_kwargs, dt, tmax, source, receivers, sourceWeights=None):
 
 
 def test_2d_doubling_mesh_matches_cartesian(tmp_path, figure_path):
-    """vp = 1500 + 3 z on 2000 x 1000 m: doubling mesh at 10 points per wavelength."""
+    """vp = 1500 + 3 z on 2000 x 1000 m: doubling meshes at 10 and 14 points per wavelength. The difference comes
+    mostly from the velocity, constant in each element: it must decrease when the mesh is refined."""
     d = 20.0                                       # one SEP cell per reference element
     z = (np.arange(50)[:, None] + 0.5) * d * np.ones((1, 100))        # makutu: sample i = cell [i d, (i+1) d)
     _write_sep(str(tmp_path / "vp.H"), (1500.0 + 3.0 * z).astype(np.float32)[None], d, d, 1.0)
-    r = build_mesh_from_sep(tmp_path / "vp.H", F0, tmp_path / "mesh", order=4, ppw=10, verbose=False)
-    assert r["dim"] == 2 and r["selected"]["strategy"] == "doubling"
-    mesh = GmshMesh(r["msh"], 4, r["materials"])
     source, receivers = [1005.0, 0.0, 60.0], [[x, 0.0, 40.0] for x in (205.0, 605.0, 1405.0, 1805.0)] + [[1005.0, 0.0, 800.0]]
-    data = shot(mesh.solver_kwargs(), 4e-4, 1.2, source, receivers)
     ref_mesh = CartesianMesh2D(2000.0, 1000.0, 100, 50, order=4, vp_file=str(tmp_path / "vp.H"))
     ref = shot(ref_mesh.solver_kwargs(), 4e-4, 1.2, source, receivers)
-    diff = np.linalg.norm(data - ref, axis=0) / np.linalg.norm(ref, axis=0)
-    print(f"[ seismesh 2-D ] {mesh.n_elements} elements, relative differences {np.round(diff, 4)}")
-    _figures(figure_path, tmp_path, r, 4, ref, data, 4e-4, [f"x = {p[0]:.0f}, z = {p[2]:.0f}" for p in receivers])
-    assert np.all(diff < 0.05)
+    errors = []
+    for ppw in (10, 14):
+        # 10: default search, which must select the doubling mesh; 14: the same strategy, imposed
+        kwargs = {} if ppw == 10 else {"strategies": ("doubling",)}
+        r = build_mesh_from_sep(tmp_path / "vp.H", F0, tmp_path / f"mesh{ppw}", order=4, ppw=ppw, verbose=False, **kwargs)
+        assert r["dim"] == 2 and r["selected"]["strategy"] == "doubling"
+        mesh = GmshMesh(r["msh"], 4, r["materials"])
+        data = shot(mesh.solver_kwargs(), 4e-4, 1.2, source, receivers)
+        diff = np.linalg.norm(data - ref, axis=0) / np.linalg.norm(ref, axis=0)
+        errors.append(diff.max())
+        print(f"[ seismesh 2-D ] {ppw} points per wavelength: {mesh.n_elements} elements, "
+              f"relative differences {np.round(diff, 4)}")
+        _figures(figure_path, tmp_path, r, 4, ref, data, 4e-4,
+                 [f"x = {p[0]:.0f}, z = {p[2]:.0f}" for p in receivers], suffix=f"ppw{ppw}")
+    assert errors[0] < 0.06 and errors[1] < 0.03
+    assert errors[0] > 1.8 * errors[1]
 
 
 def test_3d_doubling_mesh_matches_cartesian(tmp_path, figure_path):

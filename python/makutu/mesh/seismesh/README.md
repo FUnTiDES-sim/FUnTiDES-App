@@ -38,8 +38,9 @@ mesh = GmshMesh(r["msh"], 4, r["materials"])            # then AcousticSolver(..
 - makutu depths (z downwards from the surface) match the SEP model
   (including the `o3` origin).
 - Validation (makutu tests): shots on doubling meshes against the makutu Cartesian mesh
-  of the same model, relative trace difference ≤ 3.3 % in 2-D and ≤ 2.5 % in 3-D at
-  10 points per wavelength; it decreases as the mesh is refined.
+  of the same model, relative trace difference ≤ 5.5 % in 2-D and ≤ 2.5 % in 3-D at
+  10 points per wavelength. It comes mostly from the velocity, constant in each element,
+  and decreases as the mesh is refined (2-D: ≤ 2.3 % at 14 points per wavelength).
 - Interfaces: element faces pass through sharp horizontal interfaces (velocity jump
   > 10 % between two samples over at least half the plane), halfway between the two
   samples. Inclined or curved interfaces (inclusions) still cut through elements: a straddling

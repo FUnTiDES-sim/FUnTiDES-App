@@ -98,7 +98,7 @@ area-weighted mean slowness.
     mesh = GmshMesh("mesh_dir/mesh.msh", 4, "mesh_dir/materials.csv")
     solver = AcousticSolver(..., mesh_type=FTSolver.MeshType.UNSTRUCT, **mesh.solver_kwargs())
 
-Shots on doubling meshes agree with the Cartesian makutu mesh of the same model within 3.3 %
+Shots on doubling meshes agree with the Cartesian makutu mesh of the same model within 5.5 %
 (2-D) and 2.5 % (3-D) at 10 points per wavelength. Element faces follow the sharp horizontal
 interfaces of the model (midway between the samples); an element across a dipping or curved
 interface (inclusion) gets the mean slowness of its samples. See
